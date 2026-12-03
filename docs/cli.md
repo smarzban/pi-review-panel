@@ -64,6 +64,10 @@ diff.
 Grok also reads skills from `~/.claude/skills`, so with both linked it may list the skill
 twice. To keep one, uninstall it from Grok: `review-panel skill uninstall --agent grok`.
 
+Antigravity also reads skills from the folders listed in `~/.gemini/config/skills.json` and
+from a project's `.agents/skills`. If one of those holds a `review-panel` skill too, it may
+list the skill twice; remove one copy.
+
 The package still carries a `pi` manifest that lists only `skills`, so
 `pi install npm:pi-review-panel` loads the same skill into Pi. It does not put
 `review-panel` on PATH, which the skill needs, so use the two commands above instead; do not

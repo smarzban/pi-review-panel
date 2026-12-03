@@ -3,12 +3,12 @@
  * prints. The package's one skill (`skills/review-panel`) is linked into each
  * coding agent's personal skills folder:
  *
- * | Agent       | Folder variable       | Default home   | Skills folder    |
- * |-------------|-----------------------|----------------|------------------|
- * | Claude Code | `CLAUDE_CONFIG_DIR`   | `~/.claude`    | `<home>/skills`  |
- * | Codex       | `CODEX_HOME`          | `~/.codex`     | `<home>/skills`  |
- * | Grok        | `GROK_HOME`           | `~/.grok`      | `<home>/skills`  |
- * | Pi          | `PI_CODING_AGENT_DIR` | `~/.pi/agent`  | `<home>/skills`  |
+ * | Agent       | Folder variable       | Default home       | Skills folder   |
+ * |-------------|-----------------------|--------------------|-----------------|
+ * | Claude Code | `CLAUDE_CONFIG_DIR`   | `~/.claude`        | `<home>/skills` |
+ * | Codex       | `CODEX_HOME`          | `~/.codex`         | `<home>/skills` |
+ * | Grok        | `GROK_HOME`           | `~/.grok`          | `<home>/skills` |
+ * | Pi          | `PI_CODING_AGENT_DIR` | `~/.pi/agent`      | `<home>/skills` |
  * | Antigravity | none                  | `~/.gemini/config` | `<home>/skills` |
  *
  * An agent counts as present when its home folder exists; no folder is ever

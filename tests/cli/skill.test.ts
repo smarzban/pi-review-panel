@@ -90,6 +90,9 @@ describe("agent homes", () => {
 			CODEX_HOME: "~/codex-home",
 			GROK_HOME: "",
 			PI_CODING_AGENT_DIR: "~/pi-agent",
+			// Not honoured: Antigravity's home is always the default.
+			GEMINI_HOME: "/cfg/gemini",
+			GEMINI_CONFIG_DIR: "/cfg/gemini-config",
 		};
 		expect(AGENTS.map((agent) => agentHome(agent, home, env))).toEqual([
 			"/cfg/claude",
