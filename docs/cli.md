@@ -28,10 +28,12 @@ personal skills folder of every coding agent it finds:
 | Codex | `~/.codex/skills` | `CODEX_HOME` |
 | Grok | `~/.grok/skills` | `GROK_HOME` |
 | Pi | `~/.pi/agent/skills` | `PI_CODING_AGENT_DIR` |
+| Antigravity | `~/.gemini/config/skills` | nothing |
 
-- An agent counts when its home folder (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`, or
-  the folder its variable names) exists. Nothing is created for an agent that is not there.
-- `--agent claude,codex,grok,pi` installs for only those agents, and creates a missing
+- An agent counts when its home folder (`~/.claude`, `~/.codex`, `~/.grok`, `~/.pi/agent`,
+  `~/.gemini/config`, or the folder its variable names) exists. Nothing is created for an agent
+  that is not there.
+- `--agent claude,codex,grok,pi,antigravity` installs for only those agents, and creates a missing
   agent's skills folder.
 - `--dry-run` prints what it would do and changes nothing.
 - Upgrades replace two entries without `--force`:

@@ -602,9 +602,10 @@ Models and extensions (for the roster rows in the owner config):
   extension remove <source>    Remove an installed package (the source as extension list prints it)
 
 The skill (links skills/review-panel into each coding agent's skills folder):
-  skill install [--agent claude,codex,grok,pi] [--dry-run] [--force]
+  skill install [--agent claude,codex,grok,pi,antigravity] [--dry-run] [--force]
                                Link it into every agent whose home folder exists (~/.claude, ~/.codex, ~/.grok,
-                               ~/.pi/agent, or CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME, PI_CODING_AGENT_DIR);
+                               ~/.pi/agent, ~/.gemini/config, or CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME,
+                               PI_CODING_AGENT_DIR);
                                --agent also creates a missing agent's skills folder; --force (only with
                                --agent) replaces a review-panel entry that is not this package's link in the
                                agents named. Windows gets a stamped copy.

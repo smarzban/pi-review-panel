@@ -9,6 +9,7 @@
  * | Codex       | `CODEX_HOME`          | `~/.codex`     | `<home>/skills`  |
  * | Grok        | `GROK_HOME`           | `~/.grok`      | `<home>/skills`  |
  * | Pi          | `PI_CODING_AGENT_DIR` | `~/.pi/agent`  | `<home>/skills`  |
+ * | Antigravity | none                  | `~/.gemini/config` | `<home>/skills` |
  *
  * An agent counts as present when its home folder exists; no folder is ever
  * created for an absent agent unless it is named with `--agent`. A
@@ -42,13 +43,16 @@ export const OLD_SKILL_NAME = "pi-review";
 export const SKILL_STAMP_FILE = ".review-panel-install.json";
 const PACKAGE_NAME = "pi-review-panel";
 
-export type AgentId = "claude" | "codex" | "grok" | "pi";
+export type AgentId = "claude" | "codex" | "grok" | "pi" | "antigravity";
 
 export type AgentSpec = {
 	id: AgentId;
 	label: string;
-	/** The variable the agent itself reads to move its home folder. */
-	envVar: string;
+	/**
+	 * The variable the agent itself reads to move its home folder. Absent when
+	 * the agent reads none: its home is always the default.
+	 */
+	envVar?: string;
 	/** The home folder when the variable is unset, under the user's home. */
 	defaultHome: readonly string[];
 };
@@ -72,6 +76,14 @@ export const AGENTS: readonly AgentSpec[] = [
 		label: "Pi",
 		envVar: "PI_CODING_AGENT_DIR",
 		defaultHome: [".pi", "agent"],
+	},
+	{
+		// Antigravity (`agy`) reads personal skills from ~/.gemini/config/skills
+		// and follows a linked skill folder there. No variable is known to move
+		// that folder, so this command honours none.
+		id: "antigravity",
+		label: "Antigravity",
+		defaultHome: [".gemini", "config"],
 	},
 ];
 
@@ -119,7 +131,7 @@ export function agentHome(
 	home: string,
 	env: Record<string, string | undefined>,
 ): string {
-	const fromEnv = env[agent.envVar];
+	const fromEnv = agent.envVar === undefined ? undefined : env[agent.envVar];
 	if (fromEnv !== undefined && fromEnv !== "") {
 		const expanded = expandTilde(fromEnv, home);
 		if (!path.isAbsolute(expanded)) {

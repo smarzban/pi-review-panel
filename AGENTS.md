@@ -17,7 +17,7 @@ frozen one-line pointer and says so in-file.
 **pi-review-panel** runs multi-model code review as one command, `review-panel`, published from the
 npm package `pi-review-panel` (`diagnose` / `suggest` / `review` / `verify` / `resume` /
 `comment`, plus `call '<json>'`, `auth`, `models`, `extension` and `skill`). The package ships one agent-neutral skill,
-`skills/review-panel`, which every coding agent (Claude Code, Codex, Grok, Pi) uses to run the
+`skills/review-panel`, which every coding agent (Claude Code, Codex, Grok, Pi, Antigravity) uses to run the
 command; the skill never starts another agent session.
 
 A run fans reviewer *seats* (an exact `provider/model` paired with a package-owned lens) over one

@@ -9,7 +9,7 @@ code changes one of these behaviours, change the passage here in the same commit
 **pi-review-panel** runs multi-model code review as one command, `review-panel`, published from the
 npm package `pi-review-panel` (`diagnose` / `suggest` / `review` / `verify` / `resume` /
 `comment`, plus `call '<json>'`, `auth`, `models`, `extension` and `skill`). The package ships one agent-neutral skill,
-`skills/review-panel`, which every coding agent (Claude Code, Codex, Grok, Pi) uses to run the
+`skills/review-panel`, which every coding agent (Claude Code, Codex, Grok, Pi, Antigravity) uses to run the
 command. A run fans N reviewer *seats* — each an exact `provider/model` paired with a package-owned
 lens — over one pinned snapshot, as isolated Pi SDK sessions inside the `review-panel` process that
 have only their read-only role tools and can report findings only through their submit tool
@@ -54,7 +54,8 @@ list and is named as lost grouping.
 Install with `npm install -g pi-review-panel` (puts `review-panel` on PATH), then
 `review-panel skill install`, which symlinks the package's `skills/review-panel` into each agent's
 skills folder (`$CLAUDE_CONFIG_DIR` or `~/.claude`, `$CODEX_HOME` or `~/.codex`, `$GROK_HOME` or
-`~/.grok`, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`, each `/skills`). An agent counts only when its
+`~/.grok`, `$PI_CODING_AGENT_DIR` or `~/.pi/agent`, and `~/.gemini/config` for Antigravity (no variable
+is known to move it, so none is honoured), each `/skills`). An agent counts only when its
 home folder exists; `--agent` names agents and creates their skills folder; a `review-panel` entry
 that is not this package's link is replaced only with `--force`, which requires `--agent`; Windows gets a copy with a version
 stamp; `skill uninstall` removes only this package's link or copy (a stamped copy that holds a file the

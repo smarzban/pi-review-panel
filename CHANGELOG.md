@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `review-panel skill install` links the skill into Antigravity too (`~/.gemini/config/skills`, when `~/.gemini/config` exists), and `diagnose` shows its state. `--agent antigravity` names it.
+
 ## [1.1.0] - 2026-11-17
 
 ### Changed
