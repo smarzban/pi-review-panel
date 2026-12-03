@@ -64,8 +64,9 @@ review-panel skill install         # links the one skill into each coding agent
 ```
 
 `skill install` links the `review-panel` skill into every coding agent it finds:
-Claude Code (`~/.claude/skills`), Codex (`~/.codex/skills`), Grok (`~/.grok/skills`)
-and Pi (`~/.pi/agent/skills`), each honouring the agent's own folder variable. It never
+Claude Code (`~/.claude/skills`), Codex (`~/.codex/skills`), Grok (`~/.grok/skills`),
+Pi (`~/.pi/agent/skills`) and Antigravity (`~/.gemini/config/skills`), each honouring the
+agent's own folder variable where it has one. It never
 creates a folder for an agent you do not have, and never replaces a `review-panel` folder
 that is not its own link without `--force`, which only works together with `--agent`. Details and options are in the
 [CLI guide](docs/cli.md#install).

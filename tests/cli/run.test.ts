@@ -1014,6 +1014,18 @@ describe("skill install and uninstall", () => {
 		expect(existsSync(path.join(dir, ".claude"))).toBe(false);
 	});
 
+	it("names Antigravity with --agent antigravity", async () => {
+		const dir = home();
+		const h = harness({ home: dir });
+		expect(
+			await h.run(["skill", "install", "--agent", "antigravity", "--dry-run"]),
+		).toBe(EXIT_OK);
+		expect(h.out()).toContain(
+			`Antigravity: would link ${path.join(dir, ".gemini", "config", "skills", "review-panel")}`,
+		);
+		expect(existsSync(path.join(dir, ".gemini"))).toBe(false);
+	});
+
 	it("exits 1 when it installs nothing, and 2 on a usage error", async () => {
 		const h = harness({ home: home() });
 		expect(await h.run(["skill", "install"])).toBe(EXIT_FAILED);
@@ -1022,7 +1034,7 @@ describe("skill install and uninstall", () => {
 			EXIT_USAGE,
 		);
 		expect(h.err()).toContain(
-			'skill install: unknown agent "vim"; use claude, codex, grok or pi',
+			'skill install: unknown agent "vim"; use claude, codex, grok, pi or antigravity',
 		);
 		expect(await h.run(["skill", "uninstall", "--force"])).toBe(EXIT_USAGE);
 		expect(await h.run(["skill", "list"])).toBe(EXIT_USAGE);

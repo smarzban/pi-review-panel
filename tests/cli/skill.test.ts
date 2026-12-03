@@ -1,7 +1,7 @@
 /**
  * `review-panel skill install` / `uninstall` and the diagnose skill rows. Every
  * test uses a temporary HOME and an explicit, empty environment, so none can
- * reach the real ~/.claude, ~/.codex, ~/.grok or ~/.pi.
+ * reach the real ~/.claude, ~/.codex, ~/.grok, ~/.pi or ~/.gemini.
  */
 import {
 	existsSync,
@@ -69,7 +69,7 @@ function options(
 const target = (skills: string) => path.join(skills, "review-panel");
 
 describe("agent homes", () => {
-	it("are ~/.claude, ~/.codex, ~/.grok and ~/.pi/agent, each overridable by its own variable", () => {
+	it("are ~/.claude, ~/.codex, ~/.grok, ~/.pi/agent and ~/.gemini/config; all but Antigravity's overridable by a variable", () => {
 		const home = "/home/u";
 		expect(
 			AGENTS.map((agent) => [
@@ -82,12 +82,17 @@ describe("agent homes", () => {
 			["codex", "CODEX_HOME", "/home/u/.codex"],
 			["grok", "GROK_HOME", "/home/u/.grok"],
 			["pi", "PI_CODING_AGENT_DIR", "/home/u/.pi/agent"],
+			// No variable is known to move Antigravity's config folder; none is honoured.
+			["antigravity", undefined, "/home/u/.gemini/config"],
 		]);
 		const env = {
 			CLAUDE_CONFIG_DIR: "/cfg/claude",
 			CODEX_HOME: "~/codex-home",
 			GROK_HOME: "",
 			PI_CODING_AGENT_DIR: "~/pi-agent",
+			// Not honoured: Antigravity's home is always the default.
+			GEMINI_HOME: "/cfg/gemini",
+			GEMINI_CONFIG_DIR: "/cfg/gemini-config",
 		};
 		expect(AGENTS.map((agent) => agentHome(agent, home, env))).toEqual([
 			"/cfg/claude",
@@ -95,6 +100,7 @@ describe("agent homes", () => {
 			// An empty variable counts as unset.
 			"/home/u/.grok",
 			"/home/u/pi-agent",
+			"/home/u/.gemini/config",
 		]);
 	});
 });
@@ -166,6 +172,35 @@ describe("skill install", () => {
 		expect(text).toContain("Grok: not found");
 	});
 
+	it("links into Antigravity's personal skills folder, ~/.gemini/config/skills", () => {
+		const home = tempDir("rp-home-");
+		const source = fakePackage();
+		mkdirSync(path.join(home, ".gemini", "config"), { recursive: true });
+		const result = installSkill(options(home, source));
+		expect(result.ok).toBe(true);
+		const skills = path.join(home, ".gemini", "config", "skills");
+		expect(readlinkSync(target(skills))).toBe(source);
+		expect(result.lines.join("\n")).toContain(
+			`Antigravity: linked ${target(skills)}`,
+		);
+		expect(skillStatus(options(home, source))).toContain(
+			`- Antigravity: linked (${target(skills)})`,
+		);
+		expect(uninstallSkill(options(home, source)).ok).toBe(true);
+		expect(lexistsSync(target(skills))).toBe(false);
+	});
+
+	it("counts ~/.gemini alone as no Antigravity: only its config folder does", () => {
+		const home = tempDir("rp-home-");
+		mkdirSync(path.join(home, ".gemini"));
+		const result = installSkill(options(home, fakePackage()));
+		expect(result.ok).toBe(false);
+		expect(result.lines.join("\n")).toContain(
+			`Antigravity: not found (${path.join(home, ".gemini", "config")} does not exist)`,
+		);
+		expect(existsSync(path.join(home, ".gemini", "config"))).toBe(false);
+	});
+
 	it("honours each agent's folder variable", () => {
 		const home = tempDir("rp-home-");
 		const elsewhere = tempDir("rp-codex-");
@@ -193,7 +228,7 @@ describe("skill install", () => {
 		const result = installSkill(options(home, fakePackage()));
 		expect(result.ok).toBe(false);
 		expect(result.lines.join("\n")).toContain(
-			"No coding agent found. Pass --agent claude,codex,grok,pi to install anyway.",
+			"No coding agent found. Pass --agent claude,codex,grok,pi,antigravity to install anyway.",
 		);
 		expect(existsSync(path.join(home, ".claude"))).toBe(false);
 	});
@@ -638,6 +673,7 @@ describe("skill status for diagnose", () => {
 			`- Grok: broken link to ${path.join(home, "gone")} at ${target(grokSkills)}; run review-panel skill install --agent grok --force`,
 			`- Grok: old pi-review skill at ${path.join(grokSkills, "pi-review")}; remove it yourself`,
 			`- Pi: stale copy 1.0.0 (this is 1.2.3) at ${target(path.join(home, ".pi", "agent", "skills"))}; run review-panel skill install`,
+			`- Antigravity: not found (${path.join(home, ".gemini", "config")} does not exist)`,
 		]);
 	});
 
@@ -648,6 +684,7 @@ describe("skill status for diagnose", () => {
 			`- Codex: not found (${path.join(home, ".codex")} does not exist)`,
 			`- Grok: not found (${path.join(home, ".grok")} does not exist)`,
 			`- Pi: not found (${path.join(home, ".pi", "agent")} does not exist)`,
+			`- Antigravity: not found (${path.join(home, ".gemini", "config")} does not exist)`,
 		]);
 	});
 });

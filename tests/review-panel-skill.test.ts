@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ACTIONS, HELP, parseCommand } from "../src/cli/args.js";
 
-/** The package's one skill, for every coding agent (Claude Code, Codex, Grok, Pi). */
+/** The package's one skill, for every coding agent (Claude Code, Codex, Grok, Pi, Antigravity). */
 const SKILL_PATH = new URL("../skills/review-panel/SKILL.md", import.meta.url);
 
 function readSkill(): string {
