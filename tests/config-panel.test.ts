@@ -482,6 +482,275 @@ describe("resolvePanel", () => {
 		expect(error.message).toMatch(/duplicate/i);
 	});
 
+	it("uses defaults.lensSeats for specialist extras while running holistic on defaults.seats", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b"],
+				lensSeats: ["b", "c"],
+				lenses: ["tests"],
+			},
+		};
+
+		const panel = resolvePanel({
+			config: three,
+			lensTable: lensTable(),
+			lenses: ["security"],
+		});
+
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			[HOLISTIC_LENS, "b"],
+			["tests", "b"],
+			["tests", "c"],
+			["security", "b"],
+			["security", "c"],
+		]);
+	});
+
+	it("supports a single seat in defaults.lensSeats", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b"],
+				lensSeats: ["c"],
+				lenses: ["security"],
+			},
+		};
+
+		const panel = resolvePanel({ config: three, lensTable: lensTable() });
+
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			[HOLISTIC_LENS, "b"],
+			["security", "c"],
+		]);
+	});
+
+	it("lets caller seats override defaults.lensSeats as well as defaults.seats", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b"],
+				lensSeats: ["b", "c"],
+				lenses: ["security"],
+			},
+		};
+
+		const panel = resolvePanel({
+			config: three,
+			lensTable: lensTable(),
+			seats: ["a"],
+		});
+
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			["security", "a"],
+		]);
+	});
+
+	it("a valid caller override cannot hide an invalid defaults.lensSeats", () => {
+		const badUnknown: Config = {
+			...config(),
+			defaults: { ...config().defaults, lensSeats: ["ghost"] },
+		};
+		expect(
+			refusal(() =>
+				resolvePanel({
+					config: badUnknown,
+					lensTable: lensTable(),
+					seats: ["terra"],
+				}),
+			).message,
+		).toContain("ghost");
+
+		const badTooMany: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: { seats: ["a"], lensSeats: ["a", "b", "c"] },
+		};
+		expect(
+			refusal(() =>
+				resolvePanel({
+					config: badTooMany,
+					lensTable: lensTable(),
+					seats: ["a"],
+				}),
+			).message,
+		).toMatch(/lensSeats/i);
+
+		const badEmpty: Config = {
+			...config(),
+			defaults: { ...config().defaults, lensSeats: [] },
+		};
+		expect(
+			refusal(() =>
+				resolvePanel({
+					config: badEmpty,
+					lensTable: lensTable(),
+					seats: ["terra"],
+				}),
+			).message,
+		).toMatch(/lensSeats/i);
+	});
+
+	it("refuses distinct defaults.lensSeats aliases resolving to the same provider/model", () => {
+		const duplicate: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-shared" },
+				{ id: "c", provider: "p", model: "m-shared" },
+			],
+			defaults: {
+				seats: ["a"],
+				lensSeats: ["b", "c"],
+				lenses: ["security"],
+			},
+		};
+
+		const error = refusal(() =>
+			resolvePanel({ config: duplicate, lensTable: lensTable() }),
+		);
+
+		expect(error.message).toContain("m-shared");
+		expect(error.message).toContain("security");
+		expect(error.message).toMatch(/duplicate/i);
+	});
+
+	it("routes specific lenses to their configured seats in a defaults.lensSeats map", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b"],
+				lensSeats: {
+					default: ["b", "c"],
+					security: ["a"],
+				},
+				lenses: ["tests"],
+			},
+		};
+
+		const panel = resolvePanel({
+			config: three,
+			lensTable: lensTable(),
+			lenses: ["security", "contracts"],
+		});
+
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			[HOLISTIC_LENS, "b"],
+			["tests", "b"],
+			["tests", "c"],
+			["security", "a"],
+			["contracts", "b"],
+			["contracts", "c"],
+		]);
+	});
+
+	it("falls back to the first two default seats for lenses omitted from a defaults.lensSeats map without default", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b", "c"],
+				lensSeats: {
+					security: ["c"],
+				},
+				lenses: ["tests"],
+			},
+		};
+
+		const panel = resolvePanel({
+			config: three,
+			lensTable: lensTable(),
+			lenses: ["security"],
+		});
+
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			[HOLISTIC_LENS, "b"],
+			[HOLISTIC_LENS, "c"],
+			["tests", "a"],
+			["tests", "b"],
+			["security", "c"],
+		]);
+	});
+
+	it("lets caller seats override a defaults.lensSeats map, while still refusing invalid map entries", () => {
+		const three: Config = {
+			roster: [
+				{ id: "a", provider: "p", model: "m-a" },
+				{ id: "b", provider: "p", model: "m-b" },
+				{ id: "c", provider: "p", model: "m-c" },
+			],
+			defaults: {
+				seats: ["a", "b"],
+				lensSeats: { security: ["c"] },
+				lenses: ["security"],
+			},
+		};
+
+		const panel = resolvePanel({
+			config: three,
+			lensTable: lensTable(),
+			seats: ["a"],
+		});
+		expect(panel.map((seat) => [seat.lens, seat.rosterId])).toEqual([
+			[HOLISTIC_LENS, "a"],
+			["security", "a"],
+		]);
+
+		const badMapKey: Config = {
+			...three,
+			defaults: { ...three.defaults, lensSeats: { vibes: ["c"] } },
+		};
+		expect(
+			refusal(() =>
+				resolvePanel({
+					config: badMapKey,
+					lensTable: lensTable(),
+					seats: ["a"],
+				}),
+			).message,
+		).toContain("vibes");
+
+		const badMapSeat: Config = {
+			...three,
+			defaults: { ...three.defaults, lensSeats: { security: ["ghost"] } },
+		};
+		expect(
+			refusal(() =>
+				resolvePanel({
+					config: badMapSeat,
+					lensTable: lensTable(),
+					seats: ["a"],
+				}),
+			).message,
+		).toContain("ghost");
+	});
+
 	it("refuses a check role even when the table carries it", () => {
 		const table = lensTable();
 		table.set("claim-audit", "PROMPT_AUDIT");

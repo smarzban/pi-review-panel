@@ -471,6 +471,137 @@ const invalidCases: InvalidCase[] = [
 		},
 		errors: [{ row: 0, field: "defaults.verifySeats[0]" }],
 	},
+	// defaults.lensSeats
+	{
+		name: "rejects a string defaults.lensSeats (non-array)",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: "terra" },
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats" }],
+	},
+	{
+		name: "rejects empty defaults.lensSeats",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: [] },
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats" }],
+	},
+	{
+		name: "rejects more than two defaults.lensSeats",
+		document: {
+			...validConfig(),
+			roster: [
+				...validConfig().roster,
+				{ id: "glm", provider: "zai", model: "glm-5" },
+			],
+			defaults: {
+				...validConfig().defaults,
+				lensSeats: ["terra", "claude", "glm"],
+			},
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats" }],
+	},
+	{
+		name: "rejects a duplicate defaults.lensSeats id",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["terra", "terra"] },
+		},
+		errors: [{ row: 1, field: "defaults.lensSeats[1]" }],
+	},
+	{
+		name: "names a repeated unknown defaults.lensSeats id as a repeat",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["ghost", "ghost"] },
+		},
+		errors: [
+			{ row: 0, field: "defaults.lensSeats[0]" },
+			{ row: 1, field: "defaults.lensSeats[1]" },
+		],
+	},
+	{
+		name: "rejects a defaults.lensSeats id that is not a roster id",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["ghost"] },
+		},
+		errors: [{ row: 0, field: "defaults.lensSeats[0]" }],
+	},
+	{
+		name: "rejects a non-string defaults.lensSeats entry",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["terra", 42] },
+		},
+		errors: [{ row: 1, field: "defaults.lensSeats[1]" }],
+	},
+	{
+		name: "rejects an empty defaults.lensSeats entry",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: [""] },
+		},
+		errors: [{ row: 0, field: "defaults.lensSeats[0]" }],
+	},
+	{
+		name: "rejects an empty object defaults.lensSeats",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: {} },
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats" }],
+	},
+	{
+		name: "rejects an unknown lens key in defaults.lensSeats map",
+		document: {
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: { vibes: ["terra"] } },
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats.vibes" }],
+	},
+	{
+		name: "rejects holistic as a key in defaults.lensSeats map",
+		document: {
+			...validConfig(),
+			defaults: {
+				...validConfig().defaults,
+				lensSeats: { holistic: ["terra"] },
+			},
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats.holistic" }],
+	},
+	{
+		name: "rejects an invalid seat list value in defaults.lensSeats map",
+		document: {
+			...validConfig(),
+			defaults: {
+				...validConfig().defaults,
+				lensSeats: { security: ["ghost"], default: [] },
+			},
+		},
+		errors: [
+			{ row: 0, field: "defaults.lensSeats.security[0]" },
+			{ row: -1, field: "defaults.lensSeats.default" },
+		],
+	},
+	{
+		name: "rejects more than two seats for a lens in defaults.lensSeats map",
+		document: {
+			...validConfig(),
+			roster: [
+				...validConfig().roster,
+				{ id: "glm", provider: "zai", model: "glm-5" },
+			],
+			defaults: {
+				...validConfig().defaults,
+				lensSeats: { security: ["terra", "claude", "glm"] },
+			},
+		},
+		errors: [{ row: -1, field: "defaults.lensSeats.security" }],
+	},
 	// defaults.consolidator
 	{
 		name: "rejects a defaults.consolidator that is not a string",
@@ -777,6 +908,101 @@ describe("validateConfig", () => {
 				expect.stringContaining("roster id"),
 				expect.stringContaining("must not repeat"),
 			]);
+		}
+	});
+
+	it("accepts defaults.lensSeats naming one or two roster ids, not only default seats", () => {
+		const roster = [
+			...validConfig().roster,
+			{ id: "glm", provider: "zai", model: "glm-5" },
+		];
+		for (const lensSeats of [["glm"], ["claude", "glm"]]) {
+			const document = {
+				roster,
+				defaults: {
+					...validConfig().defaults,
+					seats: ["terra", "claude"],
+					lensSeats,
+				},
+			};
+			expect(validateConfig(document)).toEqual({ ok: true, config: document });
+		}
+	});
+
+	it("names the unknown id and the limit in defaults.lensSeats refusals", () => {
+		const unknown = validateConfig({
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["ghost"] },
+		});
+		expect(unknown.ok).toBe(false);
+		if (!unknown.ok) {
+			expect(unknown.errors[0]?.message).toContain("roster id");
+		}
+		const tooMany = validateConfig({
+			...validConfig(),
+			defaults: {
+				...validConfig().defaults,
+				lensSeats: ["terra", "claude", "terra"],
+			},
+		});
+		expect(tooMany.ok).toBe(false);
+		if (!tooMany.ok) {
+			expect(tooMany.errors[0]?.message).toMatch(/1 to 2/);
+		}
+	});
+
+	it("calls a repeated unknown defaults.lensSeats id a repeat", () => {
+		const result = validateConfig({
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: ["ghost", "ghost"] },
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.errors.map((error) => error.message)).toEqual([
+				expect.stringContaining("roster id"),
+				expect.stringContaining("must not repeat"),
+			]);
+		}
+	});
+
+	it("accepts defaults.lensSeats as a per-lens map with optional default", () => {
+		const roster = [
+			...validConfig().roster,
+			{ id: "glm", provider: "zai", model: "glm-5" },
+		];
+		for (const lensSeats of [
+			{ security: ["claude"] },
+			{ default: ["claude", "glm"], security: ["terra"], tests: ["glm"] },
+		]) {
+			const document = {
+				roster,
+				defaults: {
+					...validConfig().defaults,
+					seats: ["terra", "claude"],
+					lensSeats,
+				},
+			};
+			expect(validateConfig(document)).toEqual({ ok: true, config: document });
+		}
+	});
+
+	it("rejects inherited and non-enumerable keys in defaults.lensSeats map", () => {
+		const map = Object.assign(Object.create({ inherited: ["terra"] }), {
+			security: ["terra"],
+		});
+		Object.defineProperty(map, "hidden", { value: ["terra"] });
+		const result = validateConfig({
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: map },
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.errors).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ field: "defaults.lensSeats.inherited" }),
+					expect.objectContaining({ field: "defaults.lensSeats.hidden" }),
+				]),
+			);
 		}
 	});
 

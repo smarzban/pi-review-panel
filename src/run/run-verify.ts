@@ -5,7 +5,7 @@ import {
 	SHIPPED_LENSES,
 	SPECIALIST_SEAT_CAP,
 } from "../config/lenses.js";
-import { MAX_REVIEW_SEATS } from "../config/panel.js";
+import { MAX_REVIEW_SEATS, resolveLensSeatPlan } from "../config/panel.js";
 import { loadRoleTable } from "../config/roles.js";
 import {
 	type Config,
@@ -239,9 +239,11 @@ export function planVerifySeats(
 const RECHECK_LENSES = new Set<string>([HOLISTIC_LENS, ...SHIPPED_LENSES]);
 
 /**
- * The recheck seats for `lenses`, from the owner's `defaults.seats` only,
- * the way review plans a lens: holistic on every default seat, a specialist
- * on the first {@link SPECIALIST_SEAT_CAP}. Holistic is not implied.
+ * The recheck seats for `lenses`, from the owner's defaults only, the way
+ * review plans a lens: holistic on every `defaults.seats` row, a specialist
+ * on `defaults.lensSeats` when set (matching the lens name, `"default"`, or
+ * the list) or else the first {@link SPECIALIST_SEAT_CAP} `defaults.seats`
+ * rows. Holistic is not implied.
  */
 export function planRecheckSeats(
 	config: Config,
@@ -250,9 +252,16 @@ export function planRecheckSeats(
 	if (lenses.length === 0) {
 		throw new Error("Verify refused: recheck names no lens");
 	}
+	const rosterById = new Map(config.roster.map((row) => [row.id, row]));
+	const defaultRows = resolveAliases(config.defaults.seats, config.roster);
+	const fallbackAliases = config.defaults.seats.slice(0, SPECIALIST_SEAT_CAP);
+	const pickLensSeats =
+		config.defaults.lensSeats === undefined
+			? undefined
+			: resolveLensSeatPlan(config.defaults.lensSeats, rosterById);
 	const roles = loadRoleTable();
-	const byId = new Map(config.roster.map((row) => [row.id, row]));
 	const seen = new Set<string>();
+	const seenIdentities = new Set<string>();
 	const seats: PlannedSeat[] = [];
 	for (const lens of lenses) {
 		if (!RECHECK_LENSES.has(lens)) {
@@ -266,15 +275,20 @@ export function planRecheckSeats(
 		if (prompt === undefined) {
 			throw new Error(`Verify refused: the ${lens} prompt is missing`);
 		}
-		const aliases =
+		const rows =
 			lens === HOLISTIC_LENS
-				? config.defaults.seats
-				: config.defaults.seats.slice(0, SPECIALIST_SEAT_CAP);
-		for (const alias of aliases) {
-			const row = byId.get(alias);
-			if (row === undefined) {
-				throw new Error(`Unknown seat alias "${alias}"`);
+				? defaultRows
+				: (pickLensSeats?.(lens, fallbackAliases) ?? fallbackAliases).map(
+						(alias) => rosterById.get(alias) as RosterRow,
+					);
+		for (const row of rows) {
+			const identity = JSON.stringify([row.provider, row.model, lens]);
+			if (seenIdentities.has(identity)) {
+				throw new Error(
+					`Duplicate seat identity: provider "${row.provider}", model "${row.model}", lens "${lens}"`,
+				);
 			}
+			seenIdentities.add(identity);
 			seats.push({
 				rosterId: row.id,
 				provider: row.provider,

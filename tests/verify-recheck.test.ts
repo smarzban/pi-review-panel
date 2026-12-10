@@ -565,6 +565,132 @@ describe("verify --recheck", () => {
 		);
 	});
 
+	it("plans specialist recheck seats from defaults.lensSeats when set, keeping defaults.seats for holistic", () => {
+		const split: Config = {
+			...CONFIG,
+			defaults: {
+				seats: ["terra", "opus"],
+				lensSeats: ["opus", "luna"],
+			},
+		};
+		const seats = planRecheckSeats(split, ["security", "holistic"]);
+		expect(seats.map((row) => `${row.rosterId}/${row.lens}`)).toEqual([
+			"opus/security",
+			"luna/security",
+			"terra/holistic",
+			"opus/holistic",
+		]);
+		expect(() =>
+			planRecheckSeats(
+				{
+					...CONFIG,
+					defaults: { seats: ["terra"], lensSeats: ["terra", "opus", "luna"] },
+				},
+				["security"],
+			),
+		).toThrow(/lensSeats/i);
+		expect(() =>
+			planRecheckSeats(
+				{
+					...CONFIG,
+					defaults: { seats: ["terra"], lensSeats: [] },
+				},
+				["security"],
+			),
+		).toThrow(/lensSeats/i);
+		expect(() =>
+			planRecheckSeats(
+				{
+					...CONFIG,
+					defaults: { seats: ["terra"], lensSeats: ["opus", "opus"] },
+				},
+				["security"],
+			),
+		).toThrow(/Duplicate seat alias/);
+	});
+
+	it("plans per-lens recheck seats from a defaults.lensSeats map, keeping defaults.seats for holistic", () => {
+		const mapped: Config = {
+			...CONFIG,
+			defaults: {
+				seats: ["terra", "opus"],
+				lensSeats: {
+					default: ["opus", "luna"],
+					security: ["opus"],
+				},
+			},
+		};
+		const seats = planRecheckSeats(mapped, ["security", "tests", "holistic"]);
+		expect(seats.map((row) => `${row.rosterId}/${row.lens}`)).toEqual([
+			"opus/security",
+			"opus/tests",
+			"luna/tests",
+			"terra/holistic",
+			"opus/holistic",
+		]);
+		const partial: Config = {
+			...CONFIG,
+			defaults: {
+				seats: ["terra", "opus", "luna"],
+				lensSeats: { security: ["luna"] },
+			},
+		};
+		expect(
+			planRecheckSeats(partial, ["security", "tests"]).map(
+				(row) => `${row.rosterId}/${row.lens}`,
+			),
+		).toEqual(["luna/security", "terra/tests", "opus/tests"]);
+		expect(() =>
+			planRecheckSeats(
+				{
+					...CONFIG,
+					defaults: { seats: ["terra"], lensSeats: { vibes: ["opus"] } },
+				},
+				["tests"],
+			),
+		).toThrow(/vibes/);
+		expect(() =>
+			planRecheckSeats(
+				{
+					...CONFIG,
+					defaults: { seats: ["terra"], lensSeats: {} },
+				},
+				["tests"],
+			),
+		).toThrow(/lensSeats/i);
+	});
+
+	it("runs specialist recheck on defaults.lensSeats during verify, ignoring caller seats", async () => {
+		const splitConfig: Config = {
+			...CONFIG,
+			defaults: {
+				seats: ["terra", "opus"],
+				lensSeats: ["opus", "luna"],
+			},
+		};
+		const result = await runVerify(
+			{
+				repoDir: repo,
+				priorRunId: REVIEW,
+				headRevision: commits[2] as string,
+				keptFindingIds: ["F-1", "F-2"],
+				recheck: ["tests"],
+				seats: ["terra"],
+				config: splitConfig,
+			},
+			{
+				recordKey: TEST_RECORD_KEY,
+				sessionFactory: factory,
+				pinSnapshot: pin,
+			},
+		);
+		expect(
+			[...result.outcomes, ...(result.recheck?.outcomes ?? [])]
+				.map((row) => `${row.seat.rosterId}/${row.seat.lens}`)
+				.sort(),
+		).toEqual(["luna/tests", "opus/tests", "terra/fix-verification"]);
+	});
+
 	it("a finding gets V<N>-F<k>, is posted and open; the next verify checks it; the card shows it resolved", async () => {
 		recheckScript.set("tests", [LEAK]);
 		const v1 = await first({ recheck: ["tests"], seats: ["luna"] });
