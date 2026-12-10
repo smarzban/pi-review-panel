@@ -4,7 +4,12 @@ import {
 	SHIPPED_LENSES,
 	SPECIALIST_SEAT_CAP,
 } from "./lenses.js";
-import type { Config, RosterRow } from "./schema.js";
+import {
+	type Config,
+	LENS_SEATS_DEFAULT_KEY,
+	type LensSeatsConfig,
+	type RosterRow,
+} from "./schema.js";
 
 /**
  * Hard panel cap: the fully expanded panel is 1 through MAX_REVIEW_SEATS seats.
@@ -72,6 +77,93 @@ function resolveSeatAliases(
 	}
 
 	return [...aliases];
+}
+
+const LENS_SEAT_MAP_KEYS = new Set<string>([
+	LENS_SEATS_DEFAULT_KEY,
+	...SHIPPED_LENSES,
+]);
+
+function resolveCappedSeatList(
+	aliases: unknown,
+	label: string,
+	rosterById: Map<string, RosterRow>,
+): string[] {
+	if (
+		!Array.isArray(aliases) ||
+		aliases.length === 0 ||
+		aliases.length > SPECIALIST_SEAT_CAP
+	) {
+		const count = Array.isArray(aliases)
+			? `${aliases.length} seats`
+			: "non-array";
+		throw new Error(
+			`${label} selects ${count}; expected 1 to ${SPECIALIST_SEAT_CAP}`,
+		);
+	}
+	return resolveSeatAliases(aliases as readonly string[], rosterById);
+}
+
+/**
+ * Resolve optional `defaults.lensSeats` (an array of 1..SPECIALIST_SEAT_CAP
+ * roster ids, or a non-empty map from shipped specialist lens / `"default"` to
+ * 1..SPECIALIST_SEAT_CAP roster ids) into a prototype-safe lookup.
+ */
+export function resolveLensSeatPlan(
+	lensSeats: LensSeatsConfig,
+	rosterById: Map<string, RosterRow>,
+): (lens: string, fallback: readonly string[]) => string[] {
+	if (Array.isArray(lensSeats)) {
+		const resolved = resolveCappedSeatList(
+			lensSeats,
+			"defaults.lensSeats",
+			rosterById,
+		);
+		return () => resolved;
+	}
+	if (typeof lensSeats !== "object" || lensSeats === null) {
+		throw new Error(
+			"defaults.lensSeats must be an array or map of lens names to seats",
+		);
+	}
+	for (const key of Reflect.ownKeys(lensSeats)) {
+		if (typeof key !== "string" || !LENS_SEAT_MAP_KEYS.has(key)) {
+			throw new Error(`Unknown lens "${String(key)}" in defaults.lensSeats`);
+		}
+	}
+	for (
+		let prototype = Object.getPrototypeOf(lensSeats);
+		prototype !== null && prototype !== Object.prototype;
+		prototype = Object.getPrototypeOf(prototype)
+	) {
+		for (const key of Reflect.ownKeys(prototype)) {
+			if (typeof key !== "string" || !LENS_SEAT_MAP_KEYS.has(key)) {
+				throw new Error(`Unknown lens "${String(key)}" in defaults.lensSeats`);
+			}
+		}
+	}
+	const ownKeys = Reflect.ownKeys(lensSeats).filter(
+		(key): key is string => typeof key === "string",
+	);
+	if (ownKeys.length === 0) {
+		throw new Error(
+			`defaults.lensSeats must list at least one lens or "${LENS_SEATS_DEFAULT_KEY}"`,
+		);
+	}
+	const byLens = new Map<string, string[]>();
+	for (const key of ownKeys) {
+		byLens.set(
+			key,
+			resolveCappedSeatList(
+				lensSeats[key],
+				`defaults.lensSeats.${key}`,
+				rosterById,
+			),
+		);
+	}
+	const defaultOverride = byLens.get(LENS_SEATS_DEFAULT_KEY);
+	return (lens, fallback) =>
+		byLens.get(lens) ?? defaultOverride ?? [...fallback];
 }
 
 /**
@@ -151,12 +243,15 @@ function requirePrompt(lensTable: Map<string, string>, lens: string): string {
  * Resolve the discovery panel.
  *
  * Holistic × selected seats is always planned first. Config `defaults.lenses`
- * and caller `lenses` are specialist extras only. Each extra runs on at most
- * SPECIALIST_SEAT_CAP selected seats (the first N). Caller extras add to
- * config extras; a repeated name is kept once, in first-seen order.
+ * and caller `lenses` are specialist extras only. Without a caller `seats`
+ * override, each extra runs on `defaults.lensSeats` when set, otherwise on at
+ * most SPECIALIST_SEAT_CAP default seats (the first N). When a caller supplies
+ * `seats`, it wins for both holistic and specialist extras (capped at the first
+ * SPECIALIST_SEAT_CAP). Caller extras add to config extras; a repeated name is
+ * kept once, in first-seen order.
  *
- * Both default dimensions are resolved before any caller override so a
- * caller override cannot hide an invalid default.
+ * All default dimensions are resolved before any caller override so a caller
+ * override cannot hide an invalid default.
  */
 export function resolvePanel({
 	config,
@@ -170,6 +265,10 @@ export function resolvePanel({
 	}
 
 	const defaultSeats = resolveSeatAliases(config.defaults.seats, rosterById);
+	const pickDefaultLensSeats =
+		config.defaults.lensSeats === undefined
+			? undefined
+			: resolveLensSeatPlan(config.defaults.lensSeats, rosterById);
 	const defaultExtras = resolveExtraLensNames(
 		config.defaults.lenses ?? [],
 		lensTable,
@@ -205,9 +304,13 @@ export function resolvePanel({
 		);
 	}
 
-	const specialistSeats = selectedSeats.slice(0, SPECIALIST_SEAT_CAP);
+	const fallbackSpecialistSeats = selectedSeats.slice(0, SPECIALIST_SEAT_CAP);
 	for (const lens of extras) {
 		const prompt = requirePrompt(lensTable, lens);
+		const specialistSeats =
+			seats !== undefined || pickDefaultLensSeats === undefined
+				? fallbackSpecialistSeats
+				: pickDefaultLensSeats(lens, fallbackSpecialistSeats);
 		for (const alias of specialistSeats) {
 			panel.push(planSeat(requireRow(rosterById, alias), lens, prompt));
 		}

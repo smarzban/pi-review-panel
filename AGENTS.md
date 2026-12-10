@@ -63,7 +63,8 @@ Before touching these, read the matching section of `docs/internals.md`:
   The open set comes only from signed records; an id a round resolved, dismissed or left as
   low/advisory is not judged again. A fork, a gap, a foreign or unsigned link, or a prior that is
   not the latest is refused before any seat runs.
-- `verify --recheck` is opt-in: its seats come only from the owner's `defaults.seats`, cover
+- `verify --recheck` is opt-in: its seats come only from the owner's defaults (`defaults.seats`,
+  and `defaults.lensSeats` for specialist lenses when set), cover
   only the round's diff, and what they find (`V<N>-F<k>`) is an open id from the signed record
   like any other. A lost recheck seat is lost coverage: named on `Lost:` and counted on the
   recheck line (`nothing new (1 tests seat lost)`), never shown as a plain "nothing new". The

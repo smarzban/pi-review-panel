@@ -199,9 +199,10 @@ left: two verifies that both pass that check before either signs. `comment` read
 takes one only through the final check it runs, and a live one refuses it with the holder named.
 
 `verify --recheck <lenses>` (`RunVerifyInput.recheck`) adds review-lens seats to a round:
-`planRecheckSeats` plans them from `config.defaults.seats` only (holistic on every default seat,
-a specialist on the first `SPECIALIST_SEAT_CAP`, as `resolvePanel` does; holistic only when
-named; never the caller's `seats`), before the claim. They run through `scheduleSeats` with the
+`planRecheckSeats` plans them from the owner's defaults only (holistic on every `config.defaults.seats`
+row, a specialist via `resolveLensSeatPlan` over `config.defaults.lensSeats` — by lens name,
+`"default"`, or array — when set or else the first `SPECIALIST_SEAT_CAP` default seats, as
+`resolvePanel` does; holistic only when named; never the caller's `seats`), before the claim. They run through `scheduleSeats` with the
 findings profile (`submit_findings`), concurrently with the verify loop, on the same snapshot,
 with `baseRef` the round's diff base, the package-owned `buildRecheckScope` note and
 `buildRecheckFindingData` (every id in the chain state, with this round's dismissals and

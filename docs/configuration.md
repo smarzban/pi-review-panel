@@ -104,6 +104,18 @@ review-panel models                               # the models those logins give
 - `defaults`: the run's default selections:
   - `seats`: roster ids, each must name a real roster row, no repeats.
   - `lenses`: package-owned lens names (see below), no repeats.
+  - `lensSeats` (optional): which roster ids run specialist lenses (default `lenses`, caller
+    `--lenses`, and specialist `verify --recheck` lenses). Either:
+    - an array of 1 or 2 unique roster ids applied to every specialist lens, or
+    - a non-empty object mapping shipped specialist lens names (and optionally `"default"` for
+      unlisted specialist lenses) to arrays of 1 or 2 unique roster ids, for example
+      `{"default": ["claude", "glm"], "security": ["claude"]}`. Unknown lens names (including
+      `"holistic"`) refuse.
+    Each id must name a roster row; it need not be in `seats`. An unlisted lens falls back to
+    `"default"` if set, or else to the first two `seats` entries. Setting a lens here only chooses
+    its seats when that lens runs; it does not turn the lens on by default (`defaults.lenses` does).
+    A caller's `seats` (CLI `--seats`) on `review` still wins over it. An invalid value refuses
+    the config, and `diagnose` names the field and the problem.
   - `seatBudgetMs` (optional): per-seat wall-clock budget in milliseconds, an integer from 1 through
     2147483647. Omitted uses the built-in default of 1200000 ms (20 minutes).
   - `verifySeats` (optional): the roster ids that run `verify`, 1 or 2 of them, no repeats. Each
@@ -170,8 +182,10 @@ roster aliases and shipped extra names.
 ## Selection and expansion
 
 The public command is `review-panel`. A `review` always plans holistic × `defaults.seats` (or
-the caller `seats` override). Optional `defaults.lenses` and caller `lenses` are specialist extras
-and each extra runs on at most the first two selected seats. Duplicate effective
+the caller `seats` override). Optional `defaults.lenses` and caller `lenses` are specialist extras.
+Without a caller `seats` override, each extra runs on its `defaults.lensSeats` entry (by lens name,
+`"default"`, or array form), or otherwise on at most the first two `defaults.seats` rows; with a
+caller `seats` override, each extra runs on at most the first two selected seats. Duplicate effective
 provider/model/lens identities and an empty or oversized panel refuse before reviewer work starts.
 
 Unknown fields refuse.
@@ -449,8 +463,9 @@ it, against the diff from that verify's head:
    on a `**Final check:**` line and leaves it out of the round count.
 7. The recheck (`verify --recheck <lenses>`, `recheck` in a `call` object): optional; without
    it a verify is exactly as before. Each named review lens (holistic or a specialist extra)
-   runs on the owner's `defaults.seats` the way review plans it: holistic on every default
-   seat, a specialist on the first two, holistic only when named. The caller's `seats` pick the
+   runs on the owner's defaults the way review plans it: holistic on every `defaults.seats` row,
+   a specialist on its `defaults.lensSeats` entry (by lens name, `"default"`, or array) when set
+   or else the first two `defaults.seats` rows, holistic only when named. The caller's `seats` pick the
    verify seats only and never reach a recheck seat. The recheck seats run alongside the verify
    seats, on the same pinned snapshot, with review's read-only tools and `submit_findings`,
    over this round's diff only (the diff base above). Their prompt lists, as data, every id the

@@ -1,5 +1,18 @@
 import path from "node:path";
 
+import { SHIPPED_LENSES, SPECIALIST_SEAT_CAP } from "./lenses.js";
+
+/** Key in a `defaults.lensSeats` map for specialist lenses not listed by name. */
+export const LENS_SEATS_DEFAULT_KEY = "default";
+
+/**
+ * Specialist-lens seat routing: either one list of 1 to SPECIALIST_SEAT_CAP
+ * roster ids for every specialist lens, or a non-empty map from shipped
+ * specialist lens name (and optional `"default"`) to 1 to SPECIALIST_SEAT_CAP
+ * roster ids.
+ */
+export type LensSeatsConfig = string[] | Record<string, string[]>;
+
 export type RosterRow = {
 	id: string;
 	provider: string;
@@ -11,6 +24,16 @@ export type ConfigDefaults = {
 	seats: string[];
 	/** Optional always-on specialist extras. Omitted means holistic only. */
 	lenses?: string[];
+	/**
+	 * Optional seat routing for specialist lenses (default extras, caller
+	 * extras, and verify --recheck specialist lenses): either 1 to
+	 * SPECIALIST_SEAT_CAP unique roster ids for all specialist lenses, or a
+	 * map from shipped specialist lens name (plus optional `"default"`) to
+	 * 1 to SPECIALIST_SEAT_CAP unique roster ids. Unlisted lenses fall back
+	 * to `"default"` if set, otherwise the first SPECIALIST_SEAT_CAP `seats`
+	 * entries. A caller's `seats` on `review` still wins.
+	 */
+	lensSeats?: LensSeatsConfig;
 	seatBudgetMs?: number;
 	/**
 	 * Optional roster ids that run verify, 1 to MAX_VERIFY_SEATS, unique.
@@ -67,10 +90,15 @@ const rosterFields = new Set([
 const defaultsFields = new Set([
 	"seats",
 	"lenses",
+	"lensSeats",
 	"seatBudgetMs",
 	"verifySeats",
 	"prComment",
 	"consolidator",
+]);
+const lensSeatsKeys = new Set<string>([
+	LENS_SEATS_DEFAULT_KEY,
+	...SHIPPED_LENSES,
 ]);
 
 const MAX_SEAT_BUDGET_MS = 2147483647;
@@ -158,21 +186,18 @@ function validateStringList(
 	}
 }
 
-function validateVerifySeats(
+function validateCappedSeatList(
+	field: string,
 	value: unknown,
+	max: number,
 	rosterIds: ReadonlySet<string>,
 	errors: ConfigError[],
 ): void {
-	const field = "defaults.verifySeats";
-	if (
-		!Array.isArray(value) ||
-		value.length === 0 ||
-		value.length > MAX_VERIFY_SEATS
-	) {
+	if (!Array.isArray(value) || value.length === 0 || value.length > max) {
 		errors.push({
 			row: -1,
 			field,
-			message: `must be an array of 1 to ${MAX_VERIFY_SEATS} roster ids`,
+			message: `must be an array of 1 to ${max} roster ids`,
 		});
 		return;
 	}
@@ -202,6 +227,79 @@ function validateVerifySeats(
 				});
 			}
 		}
+	}
+}
+
+function validateLensSeats(
+	value: unknown,
+	rosterIds: ReadonlySet<string>,
+	errors: ConfigError[],
+): void {
+	const field = "defaults.lensSeats";
+	if (Array.isArray(value)) {
+		validateCappedSeatList(
+			field,
+			value,
+			SPECIALIST_SEAT_CAP,
+			rosterIds,
+			errors,
+		);
+		return;
+	}
+	if (!isObject(value)) {
+		errors.push({
+			row: -1,
+			field,
+			message: `must be an array of 1 to ${SPECIALIST_SEAT_CAP} roster ids or a non-empty map of lens names to 1 to ${SPECIALIST_SEAT_CAP} roster ids`,
+		});
+		return;
+	}
+
+	const beforeUnknown = errors.length;
+	for (const key of Reflect.ownKeys(value)) {
+		if (typeof key !== "string" || !lensSeatsKeys.has(key)) {
+			errors.push({
+				row: -1,
+				field: `${field}.${String(key)}`,
+				message: 'must be "default" or a shipped specialist lens',
+			});
+		}
+	}
+	for (
+		let prototype = Object.getPrototypeOf(value);
+		prototype !== null && prototype !== Object.prototype;
+		prototype = Object.getPrototypeOf(prototype)
+	) {
+		for (const key of Reflect.ownKeys(prototype)) {
+			if (typeof key !== "string" || !lensSeatsKeys.has(key)) {
+				errors.push({
+					row: -1,
+					field: `${field}.${String(key)}`,
+					message: 'must be "default" or a shipped specialist lens',
+				});
+			}
+		}
+	}
+
+	let validKeyCount = 0;
+	for (const key of Reflect.ownKeys(value)) {
+		if (typeof key === "string" && lensSeatsKeys.has(key)) {
+			validKeyCount += 1;
+			validateCappedSeatList(
+				`${field}.${key}`,
+				value[key],
+				SPECIALIST_SEAT_CAP,
+				rosterIds,
+				errors,
+			);
+		}
+	}
+	if (validKeyCount === 0 && errors.length === beforeUnknown) {
+		errors.push({
+			row: -1,
+			field,
+			message: `must be an array of 1 to ${SPECIALIST_SEAT_CAP} roster ids or a non-empty map of lens names to 1 to ${SPECIALIST_SEAT_CAP} roster ids`,
+		});
 	}
 }
 
@@ -327,6 +425,10 @@ export function validateConfig(document: unknown): ConfigResult {
 			validateStringList(defaults, "lenses", errors);
 		}
 
+		if (Object.hasOwn(defaults, "lensSeats")) {
+			validateLensSeats(defaults.lensSeats, seenIds, errors);
+		}
+
 		if (Object.hasOwn(defaults, "seatBudgetMs")) {
 			if (!isSeatBudget(defaults.seatBudgetMs)) {
 				errors.push({
@@ -338,7 +440,13 @@ export function validateConfig(document: unknown): ConfigResult {
 		}
 
 		if (Object.hasOwn(defaults, "verifySeats")) {
-			validateVerifySeats(defaults.verifySeats, seenIds, errors);
+			validateCappedSeatList(
+				"defaults.verifySeats",
+				defaults.verifySeats,
+				MAX_VERIFY_SEATS,
+				seenIds,
+				errors,
+			);
 		}
 
 		if (Object.hasOwn(defaults, "consolidator")) {
@@ -379,6 +487,19 @@ export function validateConfig(document: unknown): ConfigResult {
 	};
 	if (Object.hasOwn(defaultsRecord, "lenses")) {
 		configDefaults.lenses = defaultsRecord.lenses as string[];
+	}
+	if (Object.hasOwn(defaultsRecord, "lensSeats")) {
+		const rawLensSeats = defaultsRecord.lensSeats;
+		if (Array.isArray(rawLensSeats)) {
+			configDefaults.lensSeats = [...(rawLensSeats as string[])];
+		} else {
+			const map = rawLensSeats as Record<string, string[]>;
+			const copy: Record<string, string[]> = {};
+			for (const key of Object.getOwnPropertyNames(map)) {
+				copy[key] = [...(map[key] as string[])];
+			}
+			configDefaults.lensSeats = copy;
+		}
 	}
 	if (Object.hasOwn(defaultsRecord, "seatBudgetMs")) {
 		configDefaults.seatBudgetMs = defaultsRecord.seatBudgetMs as number;
