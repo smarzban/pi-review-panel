@@ -495,7 +495,7 @@ export function validateConfig(document: unknown): ConfigResult {
 		} else {
 			const map = rawLensSeats as Record<string, string[]>;
 			const copy: Record<string, string[]> = {};
-			for (const key of Object.keys(map)) {
+			for (const key of Object.getOwnPropertyNames(map)) {
 				copy[key] = [...(map[key] as string[])];
 			}
 			configDefaults.lensSeats = copy;

@@ -1006,6 +1006,24 @@ describe("validateConfig", () => {
 		}
 	});
 
+	it("preserves non-enumerable valid keys in a defaults.lensSeats map", () => {
+		const map: Record<string, string[]> = {};
+		Object.defineProperty(map, "security", {
+			value: ["terra"],
+			enumerable: false,
+		});
+		const result = validateConfig({
+			...validConfig(),
+			defaults: { ...validConfig().defaults, lensSeats: map },
+		});
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.config.defaults.lensSeats).toEqual({
+				security: ["terra"],
+			});
+		}
+	});
+
 	it("accepts seatBudgetMs at the inclusive upper bound", () => {
 		const document = {
 			...validConfig(),

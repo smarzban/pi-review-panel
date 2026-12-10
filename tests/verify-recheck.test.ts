@@ -607,6 +607,21 @@ describe("verify --recheck", () => {
 				["security"],
 			),
 		).toThrow(/Duplicate seat alias/);
+		expect(() =>
+			planRecheckSeats(
+				{
+					roster: [
+						{ id: "a", provider: "p", model: "m-a" },
+						{ id: "b", provider: "p", model: "m-shared" },
+						{ id: "c", provider: "p", model: "m-shared" },
+					],
+					defaults: { seats: ["a"], lensSeats: ["b", "c"] },
+				},
+				["security"],
+			),
+		).toThrow(
+			/Duplicate seat identity: provider "p", model "m-shared", lens "security"/,
+		);
 	});
 
 	it("plans per-lens recheck seats from a defaults.lensSeats map, keeping defaults.seats for holistic", () => {
