@@ -104,7 +104,7 @@ Before touching these, read the matching section of `docs/internals.md`:
 
 ## Release
 
-- `1.1.0` is on npm (`1.0.0` was the first release as the `review-panel` command). A
+- `1.1.1` is on npm (`1.0.0` was the first release as the `review-panel` command). A
   published version cannot be overwritten: bump `package.json` before the next release.
 - Bump `package.json`, add a `## [x.y.z]` CHANGELOG section, merge, then push tag `vx.y.z`.
   `publish.yml` checks the tag matches the version and its commit is on `main`, runs verify and
