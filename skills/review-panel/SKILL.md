@@ -171,8 +171,9 @@ review-panel verify --prior-run-id <latest verify run> --head <new head> \
    already names every id checked. The verify comment shows it as `This round:`; the
    seats read it too.
 6. A verify checks only open ids and regressions. To have the panel hunt for new problems in
-   this round's commits too, add `--recheck <lenses>`: one seat per lens on the owner's
-   default seats (as in review; holistic only when you name it), over this round's diff only.
+   this round's commits too, add `--recheck <lenses>`: one seat per lens on the owner's defaults
+   (`defaults.seats`, and `defaults.lensSeats` for specialist lenses when set, as in review;
+   holistic only when you name it), over this round's diff only.
    It costs a review's worth of seats, so use it when the round's diff touches security,
    posting, parsing or other risky code, and skip it for a small fix. Pick each lens for a
    reason and put the reasons in `--scoping-note` (`"fixes F-2; recheck security: the fix
