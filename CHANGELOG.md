@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+### Added
+
+- `defaults.lensSeats` routes specialist lenses (including `verify --recheck`) to a seat list or per-lens map with optional `"default"` ([configuration](docs/configuration.md)).
+
+### Changed
+
+- Bundled Pi SDK updated to `1.10.0`, adding newer providers such as `google-ai-ultra`.
+- `review`, `verify`, `resume`, and `comment` check readiness only for the seats that run needs; `diagnose` still checks every roster row.
+
 ## [1.1.1] - 2026-12-03
 
 ### Added
