@@ -1685,13 +1685,109 @@ describe("scoped readiness on review, verify, and comment", () => {
 				},
 			);
 
-			expect(receivedSeatIds).toEqual(["astra", "fable", "grouper"]);
+			// interruptedReviewRecord settles seats[0] ("astra") and leaves
+			// seats[1] ("fable") unsettled, so resume checks only "fable" + "grouper".
+			expect(receivedSeatIds).toEqual(["fable", "grouper"]);
 			expect(receivedConfig).toBe(multiConfig);
 			expect(inspected).toEqual([
-				"openai-codex/gpt-6.2-astra",
 				"anthropic/claude-fable",
 				"anthropic/claude-sonnet",
 			]);
+		});
+	});
+
+	it("resume skips readiness for removed, drifted, or already-settled seats so resumeRun can report lost coverage and finish", async () => {
+		await withRepository(async (repo) => {
+			const seats: PlannedSeat[] = [
+				{
+					rosterId: "settled-unready",
+					lens: "holistic",
+					provider: "broken-settled",
+					model: "m-settled",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "removed",
+					lens: "holistic",
+					provider: "gone-provider",
+					model: "m-gone",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "drifted",
+					lens: "holistic",
+					provider: "old-provider",
+					model: "m-old",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "astra",
+					lens: "holistic",
+					provider: "openai-codex",
+					model: "gpt-6.2-astra",
+					lensPrompt: "",
+				},
+			];
+			// interruptedReviewRecord settles seat 0 ("settled-unready") and
+			// leaves seats 1-3 ("removed", "drifted", "astra") unsettled.
+			const runId = await interruptedReviewRecord(repo, seats);
+			const driftedConfig: Config = {
+				roster: [
+					{
+						id: "settled-unready",
+						provider: "broken-settled",
+						model: "m-settled",
+					},
+					{
+						id: "drifted",
+						provider: "broken-new-provider",
+						model: "m-new",
+					},
+					{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+				],
+				defaults: { seats: ["astra"] },
+			};
+
+			let receivedSeatIds: readonly string[] | undefined;
+			const inspected: string[] = [];
+			const realDiagnose: ActionDependencies["diagnose"] = (input) => {
+				receivedSeatIds = input.seatIds;
+				return diagnoseReadiness({
+					...input,
+					inspectModel: async (provider, model) => {
+						inspected.push(`${provider}/${model}`);
+						if (provider.startsWith("broken-")) {
+							return { model: false, auth: false };
+						}
+						return { model: true, auth: true };
+					},
+				});
+			};
+
+			await resumeAction(
+				{ repoDir: repo, priorRunId: runId },
+				{
+					deps: deps({
+						loadConfig: () => driftedConfig,
+						diagnose: realDiagnose,
+						resumeRun: async (run) =>
+							({
+								kind: "review",
+								runId: run.runId,
+								plan: run.plan,
+								recordPath: path.join(repo, ".review-panel", "runs", run.runId),
+								outcomes: [],
+								findings: [],
+								resumedSeats: [seats[3]],
+								lostSeats: [seats[1], seats[2]],
+								scopingNoteDropped: false,
+							}) as unknown as Awaited<ReturnType<typeof resumeRun>>,
+					}),
+				},
+			);
+
+			expect(receivedSeatIds).toEqual(["astra"]);
+			expect(inspected).toEqual(["openai-codex/gpt-6.2-astra"]);
 		});
 	});
 

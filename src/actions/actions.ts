@@ -1343,9 +1343,20 @@ export async function resumeAction(
 		if (probeKey !== undefined) {
 			try {
 				probeRun = loadResumable(repoDir, priorRunId, probeKey);
+				const rosterById = new Map(loaded.roster.map((row) => [row.id, row]));
+				const lensTable = loadLensTable();
+				const runnableSeats = probeRun.missing.filter((seat) => {
+					const row = rosterById.get(seat.rosterId);
+					return (
+						row !== undefined &&
+						row.provider === seat.provider &&
+						row.model === seat.model &&
+						lensTable.has(seat.lens)
+					);
+				});
 				const consolidator = planConsolidator(loaded);
 				seatIds = uniqueSeatIds([
-					...probeRun.plan.seats,
+					...runnableSeats,
 					...(consolidator === undefined ? [] : [consolidator]),
 				]);
 			} catch {

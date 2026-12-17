@@ -104,10 +104,11 @@ starts another agent session.
 Setup needs no Pi install. `diagnoseReadiness` (`src/config/readiness.ts`) validates the owner config
 whole and inspects every roster row for `diagnose`; `review`, `verify`, `resume`, and `comment`'s
 final check pass their loaded `config` snapshot and `seatIds` so readiness inspects only the roster
-rows that run needs (panel seats plus `consolidator` on `review` and `resume`; active verify,
-`--recheck`, and `--close-out` final-check seats on `verify`; the single final-check seat on
-`comment`) and fails on any unknown `seatId`, keeping unready unused roster entries from blocking a
-run. `auth providers` lists every provider of the bundled SDK's model
+rows that run needs (panel seats plus `consolidator` on `review`; remaining rebuildable unsettled
+seats plus `consolidator` on `resume`; active verify, `--recheck`, and `--close-out` final-check
+seats on `verify`; the single final-check seat on `comment`) and fails on any unknown `seatId`,
+keeping unready unused roster entries from blocking a run. `auth providers` lists every provider of
+the bundled SDK's model
 runtime (built-ins and `models.json`) with its login kinds and `getProviderAuthStatus`, after one
 availability pass. `models` loads one isolated runtime per group, through the seat's own
 `createIsolatedServices` (no ambient resources, only the group's extension paths): the base

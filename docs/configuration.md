@@ -165,10 +165,10 @@ it. A provider check that throws counts as not authenticated. Each row's check i
 seconds; a row that does not finish in that time gives a timed-out row naming its extensions, and
 `diagnose` moves on to the next row. `review`, `verify`, `resume`, and `comment`'s final check run
 the same readiness check scoped to the seats that run actually needs (selected panel seats plus
-`consolidator` for `review` and `resume`; active verify, `--recheck`, and `--close-out` final-check
-seats for `verify`; the final-check seat for `comment`), so an unready unused roster row does not
-block a run while `diagnose` still checks the full roster. The per-row bound also keeps one stuck
-extension from stalling them.
+`consolidator` for `review`; remaining rebuildable unsettled seats plus `consolidator` for `resume`;
+active verify, `--recheck`, and `--close-out` final-check seats for `verify`; the final-check seat
+for `comment`), so an unready unused roster row does not block a run while `diagnose` still checks
+the full roster. The per-row bound also keeps one stuck extension from stalling them.
 
 ## Package-owned prompts
 
