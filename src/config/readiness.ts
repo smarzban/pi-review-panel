@@ -79,6 +79,12 @@ export type ReadinessInput = {
 	repoDir: string;
 	env: ConfigEnv;
 	home: string;
+	/**
+	 * When set, inspect only the roster rows whose id is in this list (the
+	 * seats a review, verify, or final-check run will actually start). Omitted
+	 * inspects every row in `config.roster` (`diagnose`).
+	 */
+	seatIds?: readonly string[];
 	/** Test seam only; the tool never sets it, so the bound stays fixed. */
 	inspectionTimeoutMs?: number;
 	/** Test seam, production resolves the configured Pi model and provider auth. */
@@ -209,10 +215,17 @@ export async function diagnoseReadiness(
 	const inspect = input.inspectModel ?? inspectConfiguredModel;
 	const timeoutMs = input.inspectionTimeoutMs ?? READINESS_ROW_TIMEOUT_MS;
 
+	const activeIds =
+		input.seatIds === undefined ? undefined : new Set(input.seatIds);
+	const rosterToInspect =
+		activeIds === undefined
+			? config.roster
+			: config.roster.filter((row) => activeIds.has(row.id));
+
 	// Each row is inspected with only its own extensions: a provider that row
 	// A's extension registers must not make row B ready.
 	const seenKeys = new Set<string>();
-	for (const roster of config.roster) {
+	for (const roster of rosterToInspect) {
 		// The configured order, as the seat loads it: when two extensions
 		// register the same provider, the later one wins.
 		const extensions = (roster.extraExtensionPaths ?? []).filter(existsSync);
@@ -260,7 +273,7 @@ export async function diagnoseReadiness(
 	}
 
 	const seenExtensions = new Set<string>();
-	for (const roster of config.roster) {
+	for (const roster of rosterToInspect) {
 		for (const extension of roster.extraExtensionPaths ?? []) {
 			if (seenExtensions.has(extension)) {
 				continue;

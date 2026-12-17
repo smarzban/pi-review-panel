@@ -1,5 +1,5 @@
 /**
- * The login interaction types of `@earendil-works/pi-ai` 1.5.2
+ * The login interaction types of `@earendil-works/pi-ai` 1.10.0
  * (`dist/auth/types.d.ts`), restated here because the coding agent does not
  * re-export them and pi-ai is not a direct dependency.
  */

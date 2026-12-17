@@ -141,6 +141,7 @@ export type ActionDependencies = {
 		repoDir: string;
 		env: ConfigEnv;
 		home: string;
+		seatIds?: readonly string[];
 		mode?: "review-only" | "repair-loop";
 	}) => Promise<ReadinessReport>;
 	loadConfig?: typeof loadConfig;
@@ -689,14 +690,47 @@ function ownerKey(
 	}
 }
 
-async function requireReady(resolved: Resolved, repoDir: string) {
+async function requireReady(
+	resolved: Resolved,
+	repoDir: string,
+	seatIds?: readonly string[],
+) {
 	const report = await resolved.diagnose({
 		repoDir,
 		env: resolved.env,
 		home: resolved.home,
+		...(seatIds === undefined ? {} : { seatIds }),
 	});
 	if (!report.ready) {
 		throw new Error(renderReadiness(report));
+	}
+}
+
+function uniqueSeatIds(seats: readonly PlannedSeat[]): string[] {
+	const ids: string[] = [];
+	const seen = new Set<string>();
+	for (const seat of seats) {
+		if (!seen.has(seat.rosterId)) {
+			seen.add(seat.rosterId);
+			ids.push(seat.rosterId);
+		}
+	}
+	return ids;
+}
+
+/**
+ * Loads the owner config so scoped readiness can inspect only the seats this
+ * run will start. If loading fails (missing or invalid config), returns
+ * `undefined` so `requireReady` reports the configuration remediation row.
+ */
+function tryLoadOwnerConfig(
+	resolved: Resolved,
+	repoDir: string,
+): ReturnType<typeof loadOwnerConfig> | undefined {
+	try {
+		return loadOwnerConfig(resolved, repoDir);
+	} catch {
+		return undefined;
 	}
 }
 
@@ -896,8 +930,24 @@ export async function verifyAction(
 	const repoDir = canonicalizeRepository(input.repoDir);
 	const valid = validateVerifyInput(input);
 	const { priorRunId, head, seats, scopingNote, recheck } = valid;
-	await requireReady(resolved, repoDir);
-	const config = loadOwnerConfig(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	if (loaded === undefined) {
+		await requireReady(resolved, repoDir);
+	}
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
+	const panel = planVerifySeats(config, seats);
+	// Checked here too, before any seat runs: from the owner's seats only.
+	const recheckSeats =
+		recheck === undefined ? [] : planRecheckSeats(config, recheck);
+	if (loaded !== undefined) {
+		const finalCheckSeats =
+			valid.closeOut === true ? planVerifySeats(config).slice(0, 1) : [];
+		await requireReady(
+			resolved,
+			repoDir,
+			uniqueSeatIds([...panel, ...recheckSeats, ...finalCheckSeats]),
+		);
+	}
 	// The review record lives in the reviewed repository: it is taken only
 	// when it is signed with the owner's record key, checked here before any
 	// seat runs. Verify never creates the key.
@@ -934,10 +984,6 @@ export async function verifyAction(
 		judged.lowAdvisory,
 	);
 	const headRevision = resolved.oidOf(repoDir, head);
-	const panel = planVerifySeats(config, seats);
-	// Checked here too, before any seat runs: from the owner's seats only.
-	const recheckSeats =
-		recheck === undefined ? [] : planRecheckSeats(config, recheck);
 	const reviewFindings = prior.findings;
 	const roster = compactPanelRoster([...panel, ...recheckSeats]);
 	emit({
@@ -1174,8 +1220,18 @@ export async function commentAction(
 			headOid,
 			...(valid.pr === undefined ? {} : { pr: valid.pr }),
 		});
-		await requireReady(resolved, repoDir);
-		const config = loadOwnerConfig(resolved, repoDir);
+		const loaded = tryLoadOwnerConfig(resolved, repoDir);
+		if (loaded === undefined) {
+			await requireReady(resolved, repoDir);
+		}
+		const config = loaded ?? loadOwnerConfig(resolved, repoDir);
+		if (loaded !== undefined) {
+			await requireReady(
+				resolved,
+				repoDir,
+				uniqueSeatIds(planVerifySeats(config).slice(0, 1)),
+			);
+		}
 		try {
 			await runFinalCheck(
 				resolved,
@@ -1344,8 +1400,11 @@ export async function reviewAction(
 		base,
 		head,
 	);
-	await requireReady(resolved, repoDir);
-	const config = loadOwnerConfig(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	if (loaded === undefined) {
+		await requireReady(resolved, repoDir);
+	}
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
 	const seats = optionalStringArray(valid.seats, "seats");
 	const lenses = optionalStringArray(valid.lenses, "lenses");
 	const scopingNote = optionalNonEmptyString(valid.scopingNote, "scopingNote");
@@ -1358,6 +1417,16 @@ export async function reviewAction(
 	});
 
 	const consolidator = planConsolidator(config);
+	if (loaded !== undefined) {
+		await requireReady(
+			resolved,
+			repoDir,
+			uniqueSeatIds([
+				...panel,
+				...(consolidator === undefined ? [] : [consolidator]),
+			]),
+		);
+	}
 	const reviewKey = ownerKey(resolved, repoDir, true, "Review refused");
 	const roster = compactPanelRoster(panel);
 	emit({

@@ -256,7 +256,7 @@ describe("agent folder selection", () => {
 			`Agent folder: ${path.join(home, ".pi-review-panel", "agent")} (review-panel's own folder`,
 		);
 		expect(diagnose.stdout).toContain(
-			`review-panel ${CLI_VERSION} (Pi SDK 1.5.2)`,
+			`review-panel ${CLI_VERSION} (Pi SDK 1.10.0)`,
 		);
 		expect(cli(home, ["auth", "status"]).code).toBe(0);
 		expect(
@@ -1302,7 +1302,7 @@ describe("the pack lifecycle (P-3)", () => {
 		// the readiness check resolves the roster's model through it.
 		const diagnose = run(["diagnose"]);
 		expect(diagnose.status).toBe(0);
-		expect(diagnose.stdout).toMatch(/^review-panel \S+ \(Pi SDK 1\.5\.2\)$/m);
+		expect(diagnose.stdout).toMatch(/^review-panel \S+ \(Pi SDK 1\.10\.0\)$/m);
 		expect(diagnose.stdout).toContain("# Review panel readiness");
 		expect(diagnose.stdout).toContain(
 			'authentication anthropic: Authenticate the Pi provider "anthropic"',
