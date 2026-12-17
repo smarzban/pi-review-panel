@@ -1236,7 +1236,7 @@ describe("scoped readiness on review, verify, and comment", () => {
 		defaults: {
 			seats: ["astra", "fable"],
 			lensSeats: { security: ["neon"] },
-			verifySeats: ["fable"],
+			verifySeats: ["fable", "unused"],
 			consolidator: "grouper",
 		},
 	};
@@ -1379,13 +1379,36 @@ describe("scoped readiness on review, verify, and comment", () => {
 				outcomes: [],
 			});
 
-			// Default verify: only verifySeats ("fable"), not astra/neon/grouper/unused.
+			// Default verify: both verifySeats ("fable", "unused"), not astra/neon/grouper.
 			await verifyAction(
 				{
 					repoDir: repo,
 					priorRunId: "rev-1",
 					head: "main",
 					keptFindingIds: ["F-1"],
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							expect(input.config).toBe(multiConfig);
+							return { ready: true, rows: [] };
+						},
+						runVerify: fakeVerify,
+					}),
+				},
+			);
+
+			// Verify with caller --seats astra and NO --close-out:
+			// checks only astra (must not include default verifySeats).
+			await verifyAction(
+				{
+					repoDir: repo,
+					priorRunId: "rev-1",
+					head: "main",
+					keptFindingIds: ["F-1"],
+					seats: ["astra"],
 				},
 				{
 					deps: deps({
@@ -1400,7 +1423,8 @@ describe("scoped readiness on review, verify, and comment", () => {
 			);
 
 			// Verify with caller --seats astra + --recheck security + --close-out:
-			// checks astra (verify), neon (recheck security), fable (close-out final check).
+			// checks astra (verify), neon (recheck security), and ONLY the first
+			// verifySeats entry "fable" (close-out final check), not "unused".
 			await verifyAction(
 				{
 					repoDir: repo,
@@ -1423,7 +1447,11 @@ describe("scoped readiness on review, verify, and comment", () => {
 				},
 			);
 
-			expect(seen).toEqual([["fable"], ["astra", "neon", "fable"]]);
+			expect(seen).toEqual([
+				["fable", "unused"],
+				["astra"],
+				["astra", "neon", "fable"],
+			]);
 		});
 	});
 
@@ -1529,6 +1557,7 @@ describe("scoped readiness on review, verify, and comment", () => {
 			writeFileSync(path.join(verifyDir, "COMPLETE"), "complete\n");
 
 			let receivedSeatIds: readonly string[] | undefined;
+			let receivedConfig: Config | undefined;
 			await expect(
 				commentAction(
 					{
@@ -1544,13 +1573,125 @@ describe("scoped readiness on review, verify, and comment", () => {
 							findCloseoutPr: () => 42,
 							diagnose: async (input) => {
 								receivedSeatIds = input.seatIds;
+								receivedConfig = input.config;
 								throw new Error("stop after final-check readiness");
 							},
 						}),
 					},
 				),
 			).rejects.toThrow("stop after final-check readiness");
+			// multiConfig has verifySeats: ["fable", "unused"]; final check uses
+			// only the first verify seat ("fable").
 			expect(receivedSeatIds).toEqual(["fable"]);
+			expect(receivedConfig).toBe(multiConfig);
+
+			// When config cannot load during comment's final check, it falls back
+			// to unscoped diagnose and reports the formatted readiness message.
+			let fallbackCalls = 0;
+			await expect(
+				commentAction(
+					{
+						repoDir: repo,
+						ownerApproved: true,
+						priorRunId: "rev-1",
+						dismissed: [],
+						lowAdvisory: [],
+					},
+					{
+						deps: deps({
+							loadConfig: () => {
+								throw new Error("No config file");
+							},
+							findCloseoutPr: () => 42,
+							diagnose: async (input) => {
+								fallbackCalls += 1;
+								expect(input.seatIds).toBeUndefined();
+								expect(input.config).toBeUndefined();
+								return {
+									ready: false,
+									rows: [
+										{
+											prerequisite: "configuration",
+											remediation: "Create the config.",
+										},
+									],
+								};
+							},
+						}),
+					},
+				),
+			).rejects.toThrow(/needs setup/);
+			expect(fallbackCalls).toBe(1);
+		});
+	});
+
+	it("resume scopes readiness to the interrupted run's planned seats plus consolidator, ignoring unused roster rows", async () => {
+		await withRepository(async (repo) => {
+			const seats: PlannedSeat[] = [
+				{
+					rosterId: "astra",
+					lens: "holistic",
+					provider: "openai-codex",
+					model: "gpt-6.2-astra",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "fable",
+					lens: "holistic",
+					provider: "anthropic",
+					model: "claude-fable",
+					lensPrompt: "",
+				},
+			];
+			const runId = await interruptedReviewRecord(repo, seats);
+
+			let receivedSeatIds: readonly string[] | undefined;
+			let receivedConfig: Config | undefined;
+			const inspected: string[] = [];
+			const realDiagnose: ActionDependencies["diagnose"] = (input) => {
+				receivedSeatIds = input.seatIds;
+				receivedConfig = input.config;
+				return diagnoseReadiness({
+					...input,
+					inspectModel: async (provider, model) => {
+						inspected.push(`${provider}/${model}`);
+						if (provider === "broken-provider") {
+							return { model: false, auth: false };
+						}
+						return { model: true, auth: true };
+					},
+				});
+			};
+
+			await resumeAction(
+				{ repoDir: repo, priorRunId: runId },
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: realDiagnose,
+						resumeRun: async (run) =>
+							({
+								kind: "review",
+								runId: run.runId,
+								plan: run.plan,
+								recordPath: path.join(repo, ".review-panel", "runs", run.runId),
+								outcomes: [],
+								findings: [],
+								resumedSeats: [],
+								lostSeats: [],
+								scopingNoteDropped: false,
+							}) as unknown as Awaited<ReturnType<typeof resumeRun>>,
+					}),
+				},
+			);
+
+			expect(receivedSeatIds).toEqual(["astra", "fable", "grouper"]);
+			expect(receivedConfig).toBe(multiConfig);
+			expect(inspected).toEqual([
+				"openai-codex/gpt-6.2-astra",
+				"anthropic/claude-fable",
+				"anthropic/claude-sonnet",
+			]);
 		});
 	});
 

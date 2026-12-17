@@ -514,5 +514,50 @@ describe("readiness diagnostic", () => {
 			"authentication broken-provider",
 			"extension /missing/unused-extension.ts",
 		]);
+
+		// An unknown seatId never silently passes readiness.
+		const unknownSeat = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			seatIds: ["astra", "ghost"],
+			inspectModel,
+		});
+		expect(unknownSeat.ready).toBe(false);
+		expect(unknownSeat.rows.map((row) => row.prerequisite)).toEqual([
+			"seat ghost",
+		]);
+
+		// When an already-loaded config snapshot is passed, readiness inspects
+		// that snapshot even if the file on disk changes concurrently.
+		const snapshot = {
+			roster: [
+				{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+				{ id: "broken", provider: "broken-provider", model: "missing-model" },
+			],
+			defaults: { seats: ["astra"] },
+		};
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				roster: [{ id: "other", provider: "p", model: "m" }],
+				defaults: { seats: ["other"] },
+			}),
+		);
+		inspected.length = 0;
+		const fromSnapshot = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			config: snapshot,
+			seatIds: ["broken"],
+			inspectModel,
+		});
+		expect(fromSnapshot.ready).toBe(false);
+		expect(inspected).toEqual(["broken-provider/missing-model"]);
+		expect(fromSnapshot.rows.map((row) => row.prerequisite)).toEqual([
+			"model broken-provider/missing-model",
+			"authentication broken-provider",
+		]);
 	});
 });

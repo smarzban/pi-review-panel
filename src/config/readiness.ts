@@ -80,9 +80,15 @@ export type ReadinessInput = {
 	env: ConfigEnv;
 	home: string;
 	/**
+	 * Optional already-loaded config snapshot so callers that plan seats before
+	 * checking readiness inspect the exact same config they planned from.
+	 */
+	config?: Config;
+	/**
 	 * When set, inspect only the roster rows whose id is in this list (the
-	 * seats a review, verify, or final-check run will actually start). Omitted
-	 * inspects every row in `config.roster` (`diagnose`).
+	 * seats a review, verify, resume, or final-check run will actually start).
+	 * Any id not present in `config.roster` fails readiness. Omitted inspects
+	 * every row in `config.roster` (`diagnose`).
 	 */
 	seatIds?: readonly string[];
 	/** Test seam only; the tool never sets it, so the bound stays fixed. */
@@ -186,22 +192,26 @@ export async function diagnoseReadiness(
 	input: ReadinessInput,
 ): Promise<ReadinessReport> {
 	let config: Config;
-	try {
-		config = loadConfig({
-			repoDir: input.repoDir,
-			env: input.env,
-			home: input.home,
-		});
-	} catch (error) {
-		return {
-			ready: false,
-			rows: [
-				{
-					prerequisite: "configuration",
-					remediation: configRemediation(error),
-				},
-			],
-		};
+	if (input.config !== undefined) {
+		config = input.config;
+	} else {
+		try {
+			config = loadConfig({
+				repoDir: input.repoDir,
+				env: input.env,
+				home: input.home,
+			});
+		} catch (error) {
+			return {
+				ready: false,
+				rows: [
+					{
+						prerequisite: "configuration",
+						remediation: configRemediation(error),
+					},
+				],
+			};
+		}
 	}
 
 	const rows: ReadinessRow[] = [];
@@ -215,8 +225,19 @@ export async function diagnoseReadiness(
 	const inspect = input.inspectModel ?? inspectConfiguredModel;
 	const timeoutMs = input.inspectionTimeoutMs ?? READINESS_ROW_TIMEOUT_MS;
 
+	const rosterIds = new Set(config.roster.map((row) => row.id));
 	const activeIds =
 		input.seatIds === undefined ? undefined : new Set(input.seatIds);
+	if (activeIds !== undefined) {
+		for (const id of activeIds) {
+			if (!rosterIds.has(id)) {
+				push({
+					prerequisite: `seat ${id}`,
+					remediation: `Configure roster seat "${id}" in the owner config.`,
+				});
+			}
+		}
+	}
 	const rosterToInspect =
 		activeIds === undefined
 			? config.roster

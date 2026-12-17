@@ -43,6 +43,7 @@ import {
 	diagnoseReadiness,
 	type ReadinessReport,
 } from "../config/readiness.js";
+import type { Config } from "../config/schema.js";
 import { suggestLenses } from "../run/changeset.js";
 import { isOid } from "../run/commits.js";
 import {
@@ -141,6 +142,7 @@ export type ActionDependencies = {
 		repoDir: string;
 		env: ConfigEnv;
 		home: string;
+		config?: Config;
 		seatIds?: readonly string[];
 		mode?: "review-only" | "repair-loop";
 	}) => Promise<ReadinessReport>;
@@ -694,11 +696,13 @@ async function requireReady(
 	resolved: Resolved,
 	repoDir: string,
 	seatIds?: readonly string[],
+	config?: Config,
 ) {
 	const report = await resolved.diagnose({
 		repoDir,
 		env: resolved.env,
 		home: resolved.home,
+		...(config === undefined ? {} : { config }),
 		...(seatIds === undefined ? {} : { seatIds }),
 	});
 	if (!report.ready) {
@@ -706,7 +710,9 @@ async function requireReady(
 	}
 }
 
-function uniqueSeatIds(seats: readonly PlannedSeat[]): string[] {
+function uniqueSeatIds(
+	seats: ReadonlyArray<Pick<PlannedSeat, "rosterId">>,
+): string[] {
 	const ids: string[] = [];
 	const seen = new Set<string>();
 	for (const seat of seats) {
@@ -946,6 +952,7 @@ export async function verifyAction(
 			resolved,
 			repoDir,
 			uniqueSeatIds([...panel, ...recheckSeats, ...finalCheckSeats]),
+			loaded,
 		);
 	}
 	// The review record lives in the reviewed repository: it is taken only
@@ -1230,6 +1237,7 @@ export async function commentAction(
 				resolved,
 				repoDir,
 				uniqueSeatIds(planVerifySeats(config).slice(0, 1)),
+				loaded,
 			);
 		}
 		try {
@@ -1321,16 +1329,45 @@ export async function resumeAction(
 	const { elapsed, emit } = progress(context);
 	const repoDir = canonicalizeRepository(input.repoDir);
 	const { priorRunId } = validateResumeInput(input);
-	await requireReady(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	let probeKey: Buffer | undefined;
+	let probeKeyError: unknown;
+	let probeRun: ResumableRun | undefined;
+	let seatIds: string[] | undefined;
+	if (loaded !== undefined) {
+		try {
+			probeKey = ownerKey(resolved, repoDir, false, "Resume refused");
+		} catch (error) {
+			probeKeyError = error;
+		}
+		if (probeKey !== undefined) {
+			try {
+				probeRun = loadResumable(repoDir, priorRunId, probeKey);
+				const consolidator = planConsolidator(loaded);
+				seatIds = uniqueSeatIds([
+					...probeRun.plan.seats,
+					...(consolidator === undefined ? [] : [consolidator]),
+				]);
+			} catch {
+				// Record missing or invalid: fall back to unscoped readiness
+				// before loadResumable reports its refusal below.
+			}
+		}
+	}
+	await requireReady(resolved, repoDir, seatIds, loaded);
+	if (probeKeyError !== undefined) {
+		throw probeKeyError;
+	}
 	// Resume never creates the key: a record it did not sign is not
 	// this owner's.
-	const resumeKey = ownerKey(resolved, repoDir, false, "Resume refused");
+	const resumeKey =
+		probeKey ?? ownerKey(resolved, repoDir, false, "Resume refused");
 	// Seats, lenses and commits all come from the record itself, once
 	// its plan's signature checks out.
-	const run = loadResumable(repoDir, priorRunId, resumeKey);
+	const run = probeRun ?? loadResumable(repoDir, priorRunId, resumeKey);
 	// Models, extension paths and prompts come from the owner config and
 	// the package, never from the record inside the reviewed repository.
-	const config = loadOwnerConfig(resolved, repoDir);
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
 	const panel: PlannedSeat[] = run.plan.seats.map((seat) => ({
 		...seat,
 		lensPrompt: "",
@@ -1425,6 +1462,7 @@ export async function reviewAction(
 				...panel,
 				...(consolidator === undefined ? [] : [consolidator]),
 			]),
+			loaded,
 		);
 	}
 	const reviewKey = ownerKey(resolved, repoDir, true, "Review refused");
