@@ -43,6 +43,7 @@ import {
 	diagnoseReadiness,
 	type ReadinessReport,
 } from "../config/readiness.js";
+import type { Config } from "../config/schema.js";
 import { suggestLenses } from "../run/changeset.js";
 import { isOid } from "../run/commits.js";
 import {
@@ -141,6 +142,8 @@ export type ActionDependencies = {
 		repoDir: string;
 		env: ConfigEnv;
 		home: string;
+		config?: Config;
+		seatIds?: readonly string[];
 		mode?: "review-only" | "repair-loop";
 	}) => Promise<ReadinessReport>;
 	loadConfig?: typeof loadConfig;
@@ -689,14 +692,51 @@ function ownerKey(
 	}
 }
 
-async function requireReady(resolved: Resolved, repoDir: string) {
+async function requireReady(
+	resolved: Resolved,
+	repoDir: string,
+	seatIds?: readonly string[],
+	config?: Config,
+) {
 	const report = await resolved.diagnose({
 		repoDir,
 		env: resolved.env,
 		home: resolved.home,
+		...(config === undefined ? {} : { config }),
+		...(seatIds === undefined ? {} : { seatIds }),
 	});
 	if (!report.ready) {
 		throw new Error(renderReadiness(report));
+	}
+}
+
+function uniqueSeatIds(
+	seats: ReadonlyArray<Pick<PlannedSeat, "rosterId">>,
+): string[] {
+	const ids: string[] = [];
+	const seen = new Set<string>();
+	for (const seat of seats) {
+		if (!seen.has(seat.rosterId)) {
+			seen.add(seat.rosterId);
+			ids.push(seat.rosterId);
+		}
+	}
+	return ids;
+}
+
+/**
+ * Loads the owner config so scoped readiness can inspect only the seats this
+ * run will start. If loading fails (missing or invalid config), returns
+ * `undefined` so `requireReady` reports the configuration remediation row.
+ */
+function tryLoadOwnerConfig(
+	resolved: Resolved,
+	repoDir: string,
+): ReturnType<typeof loadOwnerConfig> | undefined {
+	try {
+		return loadOwnerConfig(resolved, repoDir);
+	} catch {
+		return undefined;
 	}
 }
 
@@ -896,8 +936,25 @@ export async function verifyAction(
 	const repoDir = canonicalizeRepository(input.repoDir);
 	const valid = validateVerifyInput(input);
 	const { priorRunId, head, seats, scopingNote, recheck } = valid;
-	await requireReady(resolved, repoDir);
-	const config = loadOwnerConfig(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	if (loaded === undefined) {
+		await requireReady(resolved, repoDir);
+	}
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
+	const panel = planVerifySeats(config, seats);
+	// Checked here too, before any seat runs: from the owner's seats only.
+	const recheckSeats =
+		recheck === undefined ? [] : planRecheckSeats(config, recheck);
+	if (loaded !== undefined) {
+		const finalCheckSeats =
+			valid.closeOut === true ? planVerifySeats(config).slice(0, 1) : [];
+		await requireReady(
+			resolved,
+			repoDir,
+			uniqueSeatIds([...panel, ...recheckSeats, ...finalCheckSeats]),
+			loaded,
+		);
+	}
 	// The review record lives in the reviewed repository: it is taken only
 	// when it is signed with the owner's record key, checked here before any
 	// seat runs. Verify never creates the key.
@@ -934,10 +991,6 @@ export async function verifyAction(
 		judged.lowAdvisory,
 	);
 	const headRevision = resolved.oidOf(repoDir, head);
-	const panel = planVerifySeats(config, seats);
-	// Checked here too, before any seat runs: from the owner's seats only.
-	const recheckSeats =
-		recheck === undefined ? [] : planRecheckSeats(config, recheck);
 	const reviewFindings = prior.findings;
 	const roster = compactPanelRoster([...panel, ...recheckSeats]);
 	emit({
@@ -1174,8 +1227,19 @@ export async function commentAction(
 			headOid,
 			...(valid.pr === undefined ? {} : { pr: valid.pr }),
 		});
-		await requireReady(resolved, repoDir);
-		const config = loadOwnerConfig(resolved, repoDir);
+		const loaded = tryLoadOwnerConfig(resolved, repoDir);
+		if (loaded === undefined) {
+			await requireReady(resolved, repoDir);
+		}
+		const config = loaded ?? loadOwnerConfig(resolved, repoDir);
+		if (loaded !== undefined) {
+			await requireReady(
+				resolved,
+				repoDir,
+				uniqueSeatIds(planVerifySeats(config).slice(0, 1)),
+				loaded,
+			);
+		}
 		try {
 			await runFinalCheck(
 				resolved,
@@ -1265,16 +1329,56 @@ export async function resumeAction(
 	const { elapsed, emit } = progress(context);
 	const repoDir = canonicalizeRepository(input.repoDir);
 	const { priorRunId } = validateResumeInput(input);
-	await requireReady(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	let probeKey: Buffer | undefined;
+	let probeKeyError: unknown;
+	let probeRun: ResumableRun | undefined;
+	let seatIds: string[] | undefined;
+	if (loaded !== undefined) {
+		try {
+			probeKey = ownerKey(resolved, repoDir, false, "Resume refused");
+		} catch (error) {
+			probeKeyError = error;
+		}
+		if (probeKey !== undefined) {
+			try {
+				probeRun = loadResumable(repoDir, priorRunId, probeKey);
+				const rosterById = new Map(loaded.roster.map((row) => [row.id, row]));
+				const lensTable = loadLensTable();
+				const runnableSeats = probeRun.missing.filter((seat) => {
+					const row = rosterById.get(seat.rosterId);
+					return (
+						row !== undefined &&
+						row.provider === seat.provider &&
+						row.model === seat.model &&
+						lensTable.has(seat.lens)
+					);
+				});
+				const consolidator = planConsolidator(loaded);
+				seatIds = uniqueSeatIds([
+					...runnableSeats,
+					...(consolidator === undefined ? [] : [consolidator]),
+				]);
+			} catch {
+				// Record missing or invalid: fall back to unscoped readiness
+				// before loadResumable reports its refusal below.
+			}
+		}
+	}
+	await requireReady(resolved, repoDir, seatIds, loaded);
+	if (probeKeyError !== undefined) {
+		throw probeKeyError;
+	}
 	// Resume never creates the key: a record it did not sign is not
 	// this owner's.
-	const resumeKey = ownerKey(resolved, repoDir, false, "Resume refused");
+	const resumeKey =
+		probeKey ?? ownerKey(resolved, repoDir, false, "Resume refused");
 	// Seats, lenses and commits all come from the record itself, once
 	// its plan's signature checks out.
-	const run = loadResumable(repoDir, priorRunId, resumeKey);
+	const run = probeRun ?? loadResumable(repoDir, priorRunId, resumeKey);
 	// Models, extension paths and prompts come from the owner config and
 	// the package, never from the record inside the reviewed repository.
-	const config = loadOwnerConfig(resolved, repoDir);
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
 	const panel: PlannedSeat[] = run.plan.seats.map((seat) => ({
 		...seat,
 		lensPrompt: "",
@@ -1344,8 +1448,11 @@ export async function reviewAction(
 		base,
 		head,
 	);
-	await requireReady(resolved, repoDir);
-	const config = loadOwnerConfig(resolved, repoDir);
+	const loaded = tryLoadOwnerConfig(resolved, repoDir);
+	if (loaded === undefined) {
+		await requireReady(resolved, repoDir);
+	}
+	const config = loaded ?? loadOwnerConfig(resolved, repoDir);
 	const seats = optionalStringArray(valid.seats, "seats");
 	const lenses = optionalStringArray(valid.lenses, "lenses");
 	const scopingNote = optionalNonEmptyString(valid.scopingNote, "scopingNote");
@@ -1358,6 +1465,17 @@ export async function reviewAction(
 	});
 
 	const consolidator = planConsolidator(config);
+	if (loaded !== undefined) {
+		await requireReady(
+			resolved,
+			repoDir,
+			uniqueSeatIds([
+				...panel,
+				...(consolidator === undefined ? [] : [consolidator]),
+			]),
+			loaded,
+		);
+	}
 	const reviewKey = ownerKey(resolved, repoDir, true, "Review refused");
 	const roster = compactPanelRoster(panel);
 	emit({

@@ -101,7 +101,14 @@ last line, at the `html_url` gh gave for that comment on this PR; a comment not 
 and never stops the post). Every agent's skill runs the `review-panel` command directly; it never
 starts another agent session.
 
-Setup needs no Pi install. `auth providers` lists every provider of the bundled SDK's model
+Setup needs no Pi install. `diagnoseReadiness` (`src/config/readiness.ts`) validates the owner config
+whole and inspects every roster row for `diagnose`; `review`, `verify`, `resume`, and `comment`'s
+final check pass their loaded `config` snapshot and `seatIds` so readiness inspects only the roster
+rows that run needs (panel seats plus `consolidator` on `review`; remaining rebuildable unsettled
+seats plus `consolidator` on `resume`; active verify, `--recheck`, and `--close-out` final-check
+seats on `verify`; the single final-check seat on `comment`) and fails on any unknown `seatId`,
+keeping unready unused roster entries from blocking a run. `auth providers` lists every provider of
+the bundled SDK's model
 runtime (built-ins and `models.json`) with its login kinds and `getProviderAuthStatus`, after one
 availability pass. `models` loads one isolated runtime per group, through the seat's own
 `createIsolatedServices` (no ambient resources, only the group's extension paths): the base
@@ -342,7 +349,7 @@ container sharing this hostname), which can post a second card.
 
 ## Pi behaviours this repo depends on
 
-Verified against the bundled 1.5.2 SDK.
+Verified against the bundled 1.10.0 SDK.
 
 - A system-prompt value that exists as a file is READ as that file, both from the CLI flag and
   from the SDK loader's `systemPrompt` option, and the loader appends `APPEND_SYSTEM.md` from
@@ -359,7 +366,7 @@ Verified against the bundled 1.5.2 SDK.
 - Tool args are coerced then validated BEFORE `execute`. Declare a permissive envelope and validate
   inside `execute`.
 - A tool signals an error by THROWING, or by returning a result with `isError: true` from
-  `execute` (1.5.2 honors that; 0.84.1 ignored it there, though an after-tool hook could set it).
+  `execute` (1.5.2+ honors that; 0.84.1 ignored it there, though an after-tool hook could set it).
   This repo's tools throw.
 - An extension `tool_call` handler can veto with `{ block: true, reason }`.
 - Model patterns resolve across providers. Always pin the exact provider id plus an exact model

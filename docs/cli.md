@@ -2,7 +2,7 @@
 
 `review-panel` runs the [pi-review-panel](../README.md) multi-model review panel from a
 terminal or from any coding agent. It bundles the Pi SDK (`@earendil-works/pi-coding-agent`
-1.5.2) to run the seats in-process, reads the owner config, and writes run records under
+1.10.0) to run the seats in-process, reads the owner config, and writes run records under
 `<repo>/.review-panel/runs/`.
 
 The panel never judges. The command prints a report. No exit code says

@@ -27,6 +27,7 @@ import {
 	verifyAction,
 } from "../src/actions/actions.js";
 import { loadConfig } from "../src/config/load.js";
+import { diagnoseReadiness } from "../src/config/readiness.js";
 import type { Config } from "../src/config/schema.js";
 import { resumeRun } from "../src/run/resume.js";
 import type { RunReviewResult } from "../src/run/run-review.js";
@@ -37,7 +38,11 @@ import {
 	plannedSeats,
 } from "./fixtures/interrupted-run.js";
 import { createPanelCaller } from "./fixtures/panel-call.js";
-import { signReviewRecord, TEST_RECORD_KEY } from "./fixtures/record-key.js";
+import {
+	signReviewRecord,
+	signVerifyRecord,
+	TEST_RECORD_KEY,
+} from "./fixtures/record-key.js";
 import { createSdkSeatFake } from "./fixtures/sdk-seat-fake.js";
 
 /**
@@ -1216,5 +1221,659 @@ describe("suggest shows lenses and reasons before any seat runs", () => {
 		expect(
 			parseSuggestArguments({ action: "suggest", base: "main", head: "HEAD" }),
 		).toEqual({ base: "main", head: "HEAD" });
+	});
+});
+
+describe("scoped readiness on review, verify, and comment", () => {
+	const multiConfig: Config = {
+		roster: [
+			{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+			{ id: "fable", provider: "anthropic", model: "claude-fable" },
+			{ id: "neon", provider: "google-ai-ultra", model: "gemini-4-neon" },
+			{ id: "grouper", provider: "anthropic", model: "claude-sonnet" },
+			{ id: "unused", provider: "broken-provider", model: "broken-model" },
+		],
+		defaults: {
+			seats: ["astra", "fable"],
+			lensSeats: { security: ["neon"] },
+			verifySeats: ["fable", "unused"],
+			consolidator: "grouper",
+		},
+	};
+
+	it("diagnose checks the full roster (passes no seatIds)", async () => {
+		await withRepository(async (repo) => {
+			let receivedSeatIds: readonly string[] | undefined = ["sentinel"];
+			await diagnoseAction(
+				{ repoDir: repo },
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							receivedSeatIds = input.seatIds;
+							return { ready: true, rows: [] };
+						},
+					}),
+				},
+			);
+			expect(receivedSeatIds).toBeUndefined();
+		});
+	});
+
+	it("review scopes readiness to active panel seats plus consolidator, ignoring unused roster rows", async () => {
+		await withRepository(async (repo) => {
+			const seen: Array<readonly string[] | undefined> = [];
+			const runReview: ActionDependencies["runReview"] = async (runConfig) =>
+				voted(repo, "r-scoped", runConfig.seats) as unknown as RunReviewResult;
+
+			// Default review (no extra lenses): astra, fable + grouper (not neon or unused).
+			await reviewAction(
+				{ repoDir: repo, base: "main~1", head: "main" },
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							return { ready: true, rows: [] };
+						},
+						runReview,
+					}),
+				},
+			);
+
+			// Review with --lenses security: includes neon from lensSeats + grouper, still not unused.
+			await reviewAction(
+				{
+					repoDir: repo,
+					base: "main~1",
+					head: "main",
+					lenses: ["security"],
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							return { ready: true, rows: [] };
+						},
+						runReview,
+					}),
+				},
+			);
+
+			// Review with --seats astra,fable: overrides seats, includes consolidator, excludes neon & unused.
+			await reviewAction(
+				{
+					repoDir: repo,
+					base: "main~1",
+					head: "main",
+					seats: ["astra", "fable"],
+					lenses: ["security"],
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							return { ready: true, rows: [] };
+						},
+						runReview,
+					}),
+				},
+			);
+
+			expect(seen).toEqual([
+				["astra", "fable", "grouper"],
+				["astra", "fable", "neon", "grouper"],
+				["astra", "fable", "grouper"],
+			]);
+		});
+	});
+
+	it("review still reports unreadiness through diagnose when config cannot load", async () => {
+		await withRepository(async (repo) => {
+			let diagnoseCalled = 0;
+			await expect(
+				reviewAction(
+					{ repoDir: repo, base: "main~1", head: "main" },
+					{
+						deps: deps({
+							loadConfig: () => {
+								throw new Error("No config file");
+							},
+							diagnose: async (input) => {
+								diagnoseCalled += 1;
+								expect(input.seatIds).toBeUndefined();
+								return {
+									ready: false,
+									rows: [
+										{
+											prerequisite: "configuration",
+											remediation: "Create the config.",
+										},
+									],
+								};
+							},
+						}),
+					},
+				),
+			).rejects.toThrow(/needs setup/);
+			expect(diagnoseCalled).toBe(1);
+		});
+	});
+
+	it("verify scopes readiness to active verify seats, recheck seats, and close-out final check seat", async () => {
+		await withRepository(async (repo) => {
+			writeReviewRecord(repo, "rev-1", [{ id: "F-1", severity: "high" }]);
+			const seen: Array<readonly string[] | undefined> = [];
+			const fakeVerify = async (input: {
+				priorRunId: string;
+				headRevision: string;
+				keptFindingIds: string[];
+			}) => ({
+				recordPath: path.join(repo, ".review-panel", "runs", "ver-1"),
+				priorRunId: input.priorRunId,
+				priorHeadOid: git(repo, ["rev-parse", "main~1"]),
+				headOid: input.headRevision,
+				kept: [],
+				outcomes: [],
+			});
+
+			// Default verify: both verifySeats ("fable", "unused"), not astra/neon/grouper.
+			await verifyAction(
+				{
+					repoDir: repo,
+					priorRunId: "rev-1",
+					head: "main",
+					keptFindingIds: ["F-1"],
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							expect(input.config).toBe(multiConfig);
+							return { ready: true, rows: [] };
+						},
+						runVerify: fakeVerify,
+					}),
+				},
+			);
+
+			// Verify with caller --seats astra and NO --close-out:
+			// checks only astra (must not include default verifySeats).
+			await verifyAction(
+				{
+					repoDir: repo,
+					priorRunId: "rev-1",
+					head: "main",
+					keptFindingIds: ["F-1"],
+					seats: ["astra"],
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							return { ready: true, rows: [] };
+						},
+						runVerify: fakeVerify,
+					}),
+				},
+			);
+
+			// Verify with caller --seats astra + --recheck security + --close-out:
+			// checks astra (verify), neon (recheck security), and ONLY the first
+			// verifySeats entry "fable" (close-out final check), not "unused".
+			await verifyAction(
+				{
+					repoDir: repo,
+					priorRunId: "rev-1",
+					head: "main",
+					keptFindingIds: ["F-1"],
+					seats: ["astra"],
+					recheck: ["security"],
+					closeOut: true,
+				},
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: async (input) => {
+							seen.push(input.seatIds);
+							return { ready: true, rows: [] };
+						},
+						runVerify: fakeVerify,
+					}),
+				},
+			);
+
+			expect(seen).toEqual([
+				["fable", "unused"],
+				["astra"],
+				["astra", "neon", "fable"],
+			]);
+		});
+	});
+
+	it("verify still reports unreadiness through diagnose when config cannot load", async () => {
+		await withRepository(async (repo) => {
+			let diagnoseCalled = 0;
+			await expect(
+				verifyAction(
+					{
+						repoDir: repo,
+						priorRunId: "rev-1",
+						head: "main",
+						keptFindingIds: [],
+					},
+					{
+						deps: deps({
+							loadConfig: () => {
+								throw new Error("No config file");
+							},
+							diagnose: async (input) => {
+								diagnoseCalled += 1;
+								expect(input.seatIds).toBeUndefined();
+								return {
+									ready: false,
+									rows: [
+										{
+											prerequisite: "configuration",
+											remediation: "Create the config.",
+										},
+									],
+								};
+							},
+						}),
+					},
+				),
+			).rejects.toThrow(/needs setup/);
+			expect(diagnoseCalled).toBe(1);
+		});
+	});
+
+	it("comment scopes final-check readiness to the single final-check seat", async () => {
+		await withRepository(async (repo) => {
+			writeReviewRecord(repo, "rev-1", [{ id: "F-1", severity: "high" }]);
+			const headOid = git(repo, ["rev-parse", "main"]);
+			const priorHeadOid = git(repo, ["rev-parse", "main~1"]);
+			const verifyDir = path.join(repo, ".review-panel", "runs", "ver-1");
+			mkdirSync(verifyDir, { recursive: true });
+			writeFileSync(
+				path.join(verifyDir, "panel.json"),
+				JSON.stringify({
+					runId: "ver-1",
+					baseRef: priorHeadOid,
+					seats: [
+						{
+							rosterId: "fable",
+							lens: "fix-verification",
+							provider: "anthropic",
+							model: "claude-fable",
+						},
+					],
+				}),
+			);
+			writeFileSync(
+				path.join(verifyDir, "meta.json"),
+				JSON.stringify({
+					kind: "verify",
+					priorRunId: "rev-1",
+					previousRunId: "rev-1",
+					link: 1,
+					baseOid: priorHeadOid,
+					headOid,
+					startedAt: "2026-12-10T00:00:00.000Z",
+					finishedAt: "2026-12-10T00:01:00.000Z",
+				}),
+			);
+			writeFileSync(
+				path.join(verifyDir, "verification.json"),
+				JSON.stringify({
+					priorRunId: "rev-1",
+					keptFindingIds: ["F-1"],
+					dismissed: [],
+					lowAdvisory: [],
+					outcomes: [
+						{
+							seat: {
+								rosterId: "fable",
+								lens: "fix-verification",
+								provider: "anthropic",
+								model: "claude-fable",
+							},
+							outcome: {
+								kind: "voted",
+								result: {
+									items: [{ id: "F-1", disposition: "resolved" }],
+									regressions: [],
+								},
+							},
+						},
+					],
+				}),
+			);
+			signVerifyRecord(verifyDir);
+			writeFileSync(path.join(verifyDir, "COMPLETE"), "complete\n");
+
+			let receivedSeatIds: readonly string[] | undefined;
+			let receivedConfig: Config | undefined;
+			await expect(
+				commentAction(
+					{
+						repoDir: repo,
+						ownerApproved: true,
+						priorRunId: "rev-1",
+						dismissed: [],
+						lowAdvisory: [],
+					},
+					{
+						deps: deps({
+							loadConfig: () => multiConfig,
+							findCloseoutPr: () => 42,
+							diagnose: async (input) => {
+								receivedSeatIds = input.seatIds;
+								receivedConfig = input.config;
+								throw new Error("stop after final-check readiness");
+							},
+						}),
+					},
+				),
+			).rejects.toThrow("stop after final-check readiness");
+			// multiConfig has verifySeats: ["fable", "unused"]; final check uses
+			// only the first verify seat ("fable").
+			expect(receivedSeatIds).toEqual(["fable"]);
+			expect(receivedConfig).toBe(multiConfig);
+
+			// When config cannot load during comment's final check, it falls back
+			// to unscoped diagnose and reports the formatted readiness message.
+			let fallbackCalls = 0;
+			await expect(
+				commentAction(
+					{
+						repoDir: repo,
+						ownerApproved: true,
+						priorRunId: "rev-1",
+						dismissed: [],
+						lowAdvisory: [],
+					},
+					{
+						deps: deps({
+							loadConfig: () => {
+								throw new Error("No config file");
+							},
+							findCloseoutPr: () => 42,
+							diagnose: async (input) => {
+								fallbackCalls += 1;
+								expect(input.seatIds).toBeUndefined();
+								expect(input.config).toBeUndefined();
+								return {
+									ready: false,
+									rows: [
+										{
+											prerequisite: "configuration",
+											remediation: "Create the config.",
+										},
+									],
+								};
+							},
+						}),
+					},
+				),
+			).rejects.toThrow(/needs setup/);
+			expect(fallbackCalls).toBe(1);
+		});
+	});
+
+	it("resume scopes readiness to the interrupted run's planned seats plus consolidator, ignoring unused roster rows", async () => {
+		await withRepository(async (repo) => {
+			const seats: PlannedSeat[] = [
+				{
+					rosterId: "astra",
+					lens: "holistic",
+					provider: "openai-codex",
+					model: "gpt-6.2-astra",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "fable",
+					lens: "holistic",
+					provider: "anthropic",
+					model: "claude-fable",
+					lensPrompt: "",
+				},
+			];
+			const runId = await interruptedReviewRecord(repo, seats);
+
+			let receivedSeatIds: readonly string[] | undefined;
+			let receivedConfig: Config | undefined;
+			const inspected: string[] = [];
+			const realDiagnose: ActionDependencies["diagnose"] = (input) => {
+				receivedSeatIds = input.seatIds;
+				receivedConfig = input.config;
+				return diagnoseReadiness({
+					...input,
+					inspectModel: async (provider, model) => {
+						inspected.push(`${provider}/${model}`);
+						if (provider === "broken-provider") {
+							return { model: false, auth: false };
+						}
+						return { model: true, auth: true };
+					},
+				});
+			};
+
+			await resumeAction(
+				{ repoDir: repo, priorRunId: runId },
+				{
+					deps: deps({
+						loadConfig: () => multiConfig,
+						diagnose: realDiagnose,
+						resumeRun: async (run) =>
+							({
+								kind: "review",
+								runId: run.runId,
+								plan: run.plan,
+								recordPath: path.join(repo, ".review-panel", "runs", run.runId),
+								outcomes: [],
+								findings: [],
+								resumedSeats: [],
+								lostSeats: [],
+								scopingNoteDropped: false,
+							}) as unknown as Awaited<ReturnType<typeof resumeRun>>,
+					}),
+				},
+			);
+
+			// interruptedReviewRecord settles seats[0] ("astra") and leaves
+			// seats[1] ("fable") unsettled, so resume checks only "fable" + "grouper".
+			expect(receivedSeatIds).toEqual(["fable", "grouper"]);
+			expect(receivedConfig).toBe(multiConfig);
+			expect(inspected).toEqual([
+				"anthropic/claude-fable",
+				"anthropic/claude-sonnet",
+			]);
+		});
+	});
+
+	it("resume skips readiness for removed, drifted, or already-settled seats so resumeRun can report lost coverage and finish", async () => {
+		await withRepository(async (repo) => {
+			const seats: PlannedSeat[] = [
+				{
+					rosterId: "settled-unready",
+					lens: "holistic",
+					provider: "broken-settled",
+					model: "m-settled",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "removed",
+					lens: "holistic",
+					provider: "gone-provider",
+					model: "m-gone",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "drifted",
+					lens: "holistic",
+					provider: "old-provider",
+					model: "m-old",
+					lensPrompt: "",
+				},
+				{
+					rosterId: "astra",
+					lens: "holistic",
+					provider: "openai-codex",
+					model: "gpt-6.2-astra",
+					lensPrompt: "",
+				},
+			];
+			// interruptedReviewRecord settles seat 0 ("settled-unready") and
+			// leaves seats 1-3 ("removed", "drifted", "astra") unsettled.
+			const runId = await interruptedReviewRecord(repo, seats);
+			const driftedConfig: Config = {
+				roster: [
+					{
+						id: "settled-unready",
+						provider: "broken-settled",
+						model: "m-settled",
+					},
+					{
+						id: "drifted",
+						provider: "broken-new-provider",
+						model: "m-new",
+					},
+					{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+				],
+				defaults: { seats: ["astra"] },
+			};
+
+			let receivedSeatIds: readonly string[] | undefined;
+			const inspected: string[] = [];
+			const realDiagnose: ActionDependencies["diagnose"] = (input) => {
+				receivedSeatIds = input.seatIds;
+				return diagnoseReadiness({
+					...input,
+					inspectModel: async (provider, model) => {
+						inspected.push(`${provider}/${model}`);
+						if (provider.startsWith("broken-")) {
+							return { model: false, auth: false };
+						}
+						return { model: true, auth: true };
+					},
+				});
+			};
+
+			await resumeAction(
+				{ repoDir: repo, priorRunId: runId },
+				{
+					deps: deps({
+						loadConfig: () => driftedConfig,
+						diagnose: realDiagnose,
+						resumeRun: async (run) =>
+							({
+								kind: "review",
+								runId: run.runId,
+								plan: run.plan,
+								recordPath: path.join(repo, ".review-panel", "runs", run.runId),
+								outcomes: [],
+								findings: [],
+								resumedSeats: [seats[3]],
+								lostSeats: [seats[1], seats[2]],
+								scopingNoteDropped: false,
+							}) as unknown as Awaited<ReturnType<typeof resumeRun>>,
+					}),
+				},
+			);
+
+			expect(receivedSeatIds).toEqual(["astra"]);
+			expect(inspected).toEqual(["openai-codex/gpt-6.2-astra"]);
+		});
+	});
+
+	it("review with --seats astra,fable succeeds through real diagnoseReadiness even when an unused roster seat is unready", async () => {
+		await withRepository(async (repo) => {
+			const configRoot = mkdtempSync(path.join(tmpdir(), "rp-scoped-cfg-"));
+			try {
+				const configPath = path.join(configRoot, "config.json");
+				writeFileSync(
+					configPath,
+					JSON.stringify({
+						roster: [
+							{
+								id: "astra",
+								provider: "openai-codex",
+								model: "gpt-6.2-astra",
+							},
+							{
+								id: "fable",
+								provider: "anthropic",
+								model: "claude-fable",
+							},
+							{
+								id: "broken",
+								provider: "broken-provider",
+								model: "missing-model",
+								extraExtensionPaths: ["/missing/broken-ext.ts"],
+							},
+						],
+						defaults: { seats: ["astra", "fable", "broken"] },
+					}),
+				);
+				const env = { PI_REVIEW_PANEL_CONFIG: configPath };
+				const inspected: string[] = [];
+				const realDiagnose: ActionDependencies["diagnose"] = (input) =>
+					diagnoseReadiness({
+						...input,
+						inspectModel: async (provider, model) => {
+							inspected.push(`${provider}/${model}`);
+							if (provider === "broken-provider") {
+								return { model: false, auth: false };
+							}
+							return { model: true, auth: true };
+						},
+					});
+
+				const result = await reviewAction(
+					{
+						repoDir: repo,
+						base: "main~1",
+						head: "main",
+						seats: ["astra", "fable"],
+					},
+					{
+						deps: deps({
+							env,
+							loadConfig,
+							diagnose: realDiagnose,
+							runReview: async (runConfig) =>
+								voted(
+									repo,
+									"r-real-scoped",
+									runConfig.seats,
+								) as unknown as RunReviewResult,
+						}),
+					},
+				);
+				expect(textOf(result)).toContain("r-real-scoped");
+				expect(inspected).toEqual([
+					"openai-codex/gpt-6.2-astra",
+					"anthropic/claude-fable",
+				]);
+
+				// Meanwhile diagnose still checks the full roster and reports the broken row.
+				const diagText = textOf(
+					await diagnoseAction(
+						{ repoDir: repo },
+						{ deps: deps({ env, loadConfig, diagnose: realDiagnose }) },
+					),
+				);
+				expect(diagText).toContain("Status: needs setup");
+				expect(diagText).toContain("broken-provider/missing-model");
+				expect(diagText).toContain("/missing/broken-ext.ts");
+			} finally {
+				rmSync(configRoot, { recursive: true, force: true });
+			}
+		});
 	});
 });

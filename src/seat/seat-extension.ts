@@ -128,7 +128,7 @@ const NODE_HOST: GuardHost = {
 };
 
 /**
- * Mirrors Pi's normalizeWindowsShellPath (pi-coding-agent 1.5.2,
+ * Mirrors Pi's normalizeWindowsShellPath (pi-coding-agent 1.10.0,
  * dist/utils/paths.js lines 90-99): a Git Bash / MSYS `/c/...`, WSL
  * `/mnt/c/...` or Cygwin `/cygdrive/c/...` drive path becomes `C:\...`.
  * A path not starting with one `/`, or holding any backslash, is left alone.
@@ -150,7 +150,7 @@ function normalizeWindowsShellPath(filePath: string): string {
 }
 
 /**
- * Mirrors Pi's normalizePath (pi-coding-agent 1.5.2, dist/utils/paths.js
+ * Mirrors Pi's normalizePath (pi-coding-agent 1.10.0, dist/utils/paths.js
  * lines 100-123) in its order: Unicode-space fold and `@` strip (tool paths
  * only), then the Windows shell-path rewrite on win32 only, then `~`
  * expansion, then `file://` decode.

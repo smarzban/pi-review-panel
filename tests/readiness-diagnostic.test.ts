@@ -443,4 +443,121 @@ describe("readiness diagnostic", () => {
 			},
 		]);
 	});
+
+	it("scopes model, auth, and extension checks to seatIds when provided, while full diagnose checks every roster row", async () => {
+		const { repoDir, configPath } = setup({
+			roster: [
+				{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+				{ id: "fable", provider: "anthropic", model: "claude-fable" },
+				{
+					id: "broken",
+					provider: "broken-provider",
+					model: "missing-model",
+					extraExtensionPaths: ["/missing/unused-extension.ts"],
+				},
+			],
+			defaults: { seats: ["astra", "fable"] },
+		});
+		const inspected: string[] = [];
+		const inspectModel = async (provider: string, model: string) => {
+			inspected.push(`${provider}/${model}`);
+			if (provider === "broken-provider") {
+				return { model: false, auth: false };
+			}
+			return { model: true, auth: true };
+		};
+
+		const scoped = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			seatIds: ["astra", "fable"],
+			inspectModel,
+		});
+		expect(scoped).toEqual({ ready: true, rows: [] });
+		expect(inspected).toEqual([
+			"openai-codex/gpt-6.2-astra",
+			"anthropic/claude-fable",
+		]);
+
+		// An unready seat that IS in seatIds still fails readiness.
+		const failingScoped = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			seatIds: ["astra", "broken"],
+			inspectModel,
+		});
+		expect(failingScoped.ready).toBe(false);
+		expect(failingScoped.rows.map((row) => row.prerequisite)).toEqual([
+			"model broken-provider/missing-model",
+			"authentication broken-provider",
+			"extension /missing/unused-extension.ts",
+		]);
+
+		// Without seatIds (diagnose), every roster row is checked.
+		inspected.length = 0;
+		const full = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			inspectModel,
+		});
+		expect(full.ready).toBe(false);
+		expect(inspected).toEqual([
+			"openai-codex/gpt-6.2-astra",
+			"anthropic/claude-fable",
+			"broken-provider/missing-model",
+		]);
+		expect(full.rows.map((row) => row.prerequisite)).toEqual([
+			"model broken-provider/missing-model",
+			"authentication broken-provider",
+			"extension /missing/unused-extension.ts",
+		]);
+
+		// An unknown seatId never silently passes readiness.
+		const unknownSeat = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			seatIds: ["astra", "ghost"],
+			inspectModel,
+		});
+		expect(unknownSeat.ready).toBe(false);
+		expect(unknownSeat.rows.map((row) => row.prerequisite)).toEqual([
+			"seat ghost",
+		]);
+
+		// When an already-loaded config snapshot is passed, readiness inspects
+		// that snapshot even if the file on disk changes concurrently.
+		const snapshot = {
+			roster: [
+				{ id: "astra", provider: "openai-codex", model: "gpt-6.2-astra" },
+				{ id: "broken", provider: "broken-provider", model: "missing-model" },
+			],
+			defaults: { seats: ["astra"] },
+		};
+		writeFileSync(
+			configPath,
+			JSON.stringify({
+				roster: [{ id: "other", provider: "p", model: "m" }],
+				defaults: { seats: ["other"] },
+			}),
+		);
+		inspected.length = 0;
+		const fromSnapshot = await diagnoseReadiness({
+			repoDir,
+			env: { PI_REVIEW_PANEL_CONFIG: configPath },
+			home: path.join(root, "home"),
+			config: snapshot,
+			seatIds: ["broken"],
+			inspectModel,
+		});
+		expect(fromSnapshot.ready).toBe(false);
+		expect(inspected).toEqual(["broken-provider/missing-model"]);
+		expect(fromSnapshot.rows.map((row) => row.prerequisite)).toEqual([
+			"model broken-provider/missing-model",
+			"authentication broken-provider",
+		]);
+	});
 });
