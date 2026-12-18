@@ -21,7 +21,7 @@
 	],
 	"type": "module",
 	"engines": {
-		"node": ">=26.0.0"
+		"node": ">=26.15.1"
 	},
 	"bin": {
 		"review-panel": "dist/src/cli/main.js"
