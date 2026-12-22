@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- `models`, `diagnose`, and runs refresh built-in provider catalogs from `pi.dev` automatically; `models --refresh` revalidates immediately and `PI_OFFLINE=1` disables network refresh ([CLI](docs/cli.md)).
+
+### Changed
+
+- Bundled Pi SDK updated to `1.11.0`, adding Claude Opus 5.6, Claude Sonnet 5.6, and Gemini Helium.
+- Minimum Node.js version is now `>=26.15.1` (CVE-2026-143945).
+
+### Fixed
+
+- Seats can no longer escape snapshot confinement on Linux through symlinks with non-UTF-8 targets.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added
