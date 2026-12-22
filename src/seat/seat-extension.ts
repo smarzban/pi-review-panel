@@ -306,52 +306,102 @@ function resolveReadPathCandidates(
 
 const MAX_SYMLINK_HOPS = 40;
 
-function canonicalPath(value: string, host: GuardHost, depth = 0): string {
-	if (depth > MAX_SYMLINK_HOPS) {
-		throw new Error("too many symlink hops");
-	}
+function splitPathSegments(
+	value: string,
+	host: GuardHost,
+): { root: string; segments: string[] } {
+	const root = host.path.parse(value).root;
+	const rest = value.slice(root.length);
+	const sep = host.path.sep === "\\" ? /[\\/]+/ : /\/+/;
+	return {
+		root,
+		segments: rest.split(sep).filter((part) => part !== ""),
+	};
+}
+
+function canonicalPath(value: string, host: GuardHost): string {
 	const resolved = host.path.resolve(value);
-	let ancestor = resolved;
-
-	while (!host.existsSync(ancestor)) {
-		if (host.lstatSync !== undefined && host.readlinkSync !== undefined) {
-			let stat: { isSymbolicLink?: () => boolean } | undefined;
-			try {
-				stat = host.lstatSync(ancestor);
-			} catch (error) {
-				if (!isWalkableLstatError(error)) {
-					throw error;
-				}
+	if (host.lstatSync === undefined || host.readlinkSync === undefined) {
+		let ancestor = resolved;
+		while (!host.existsSync(ancestor)) {
+			const parent = host.path.dirname(ancestor);
+			if (parent === ancestor) {
+				break;
 			}
-			if (stat?.isSymbolicLink?.() === true) {
-				const target = host.readlinkSync(ancestor);
-				// Canonicalize the symlink's parent directory before resolving a
-				// relative target, so a leading `..` resolves against the real
-				// directory rather than cancelling a symlinked parent segment.
-				const parent = host.path.dirname(ancestor);
-				const canonicalParent =
-					parent === ancestor ? parent : canonicalPath(parent, host, depth + 1);
-				const resolvedTarget = host.path.resolve(canonicalParent, target);
-				const remainder = host.path.relative(ancestor, resolved);
-				return canonicalPath(
-					remainder === ""
-						? resolvedTarget
-						: host.path.resolve(resolvedTarget, remainder),
-					host,
-					depth + 1,
-				);
-			}
+			ancestor = parent;
 		}
-		const parent = host.path.dirname(ancestor);
-		if (parent === ancestor) {
-			break;
-		}
-		ancestor = parent;
+		return host.path.resolve(
+			host.realpathSync(ancestor),
+			host.path.relative(ancestor, resolved),
+		);
 	}
 
+	// Walk segment by segment like POSIX namei so intermediate symlinks inside
+	// a symlink target are followed before any trailing `..` is applied.
+	const initial = splitPathSegments(resolved, host);
+	let current = initial.root;
+	let lastExisting = current;
+	const remaining = [...initial.segments];
+	let hops = 0;
+	let seenMissing = false;
+
+	while (remaining.length > 0) {
+		const segment = remaining.shift() as string;
+		if (segment === "" || segment === ".") {
+			continue;
+		}
+		if (segment === "..") {
+			if (seenMissing) {
+				throw new Error("parent traversal through missing path");
+			}
+			current = host.path.dirname(current);
+			lastExisting = current;
+			continue;
+		}
+		const next = host.path.join(current, segment);
+		if (seenMissing) {
+			current = next;
+			continue;
+		}
+		let stat: { isSymbolicLink?: () => boolean } | undefined;
+		try {
+			stat = host.lstatSync(next);
+		} catch (error) {
+			if (!isWalkableLstatError(error)) {
+				throw error;
+			}
+			seenMissing = true;
+			current = next;
+			continue;
+		}
+		if (stat.isSymbolicLink?.() === true) {
+			hops += 1;
+			if (hops > MAX_SYMLINK_HOPS) {
+				throw new Error("too many symlink hops");
+			}
+			const target = host.readlinkSync(next);
+			const parsedTarget = splitPathSegments(target, host);
+			if (parsedTarget.root !== "") {
+				current =
+					host.path.sep === "\\" &&
+					(parsedTarget.root === "\\" || parsedTarget.root === "/")
+						? host.path.parse(current).root
+						: parsedTarget.root;
+				lastExisting = current;
+			}
+			remaining.unshift(...parsedTarget.segments);
+			continue;
+		}
+		current = next;
+		lastExisting = current;
+	}
+
+	if (!seenMissing) {
+		return host.realpathSync(current);
+	}
 	return host.path.resolve(
-		host.realpathSync(ancestor),
-		host.path.relative(ancestor, resolved),
+		host.realpathSync(lastExisting),
+		host.path.relative(lastExisting, current),
 	);
 }
 

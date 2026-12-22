@@ -163,6 +163,40 @@ describe("SDK seat confinement", () => {
 		}
 	});
 
+	it("follows intermediate symlinks inside a dangling symlink target before applying .. (V1-R1)", () => {
+		const value = fixture();
+		try {
+			const deep = path.join(value.worktree, "sub", "deep");
+			mkdirSync(deep, { recursive: true });
+			// jump -> sub (one level up), so jump/../../../missing resolves to
+			// <root>/../missing (outside worktree), whereas lexical path.resolve on
+			// sub/deep + jump/../../../missing cancels jump/.. and lands inside worktree.
+			symlinkSync(path.join(value.worktree, "sub"), path.join(deep, "jump"));
+			symlinkSync("jump/../../../missing", path.join(deep, "broken"));
+			symlinkSync("sub/deep", path.join(value.worktree, "alias"));
+			// Symlink target that steps into a nonexistent outside path then tries
+			// to traverse back inside with `..` must also be refused.
+			symlinkSync(
+				"../../missing-dir/../worktree/nested/inside.txt",
+				path.join(value.worktree, "nested", "bounce"),
+			);
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			for (const toolName of ["read", "grep", "find", "ls"] as const) {
+				expect(guard({ toolName, input: { path: "alias/broken" } })).toEqual(
+					refusal(),
+				);
+				expect(guard({ toolName, input: { path: "sub/deep/broken" } })).toEqual(
+					refusal(),
+				);
+				expect(guard({ toolName, input: { path: "nested/bounce" } })).toEqual(
+					refusal(),
+				);
+			}
+		} finally {
+			removeFixture(value);
+		}
+	});
+
 	it("allows in-worktree ENOTDIR and ENAMETOOLONG inputs such as git_diff refs and long grep patterns (G-2)", () => {
 		const value = fixture();
 		try {

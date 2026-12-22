@@ -134,7 +134,12 @@ function interrupted(
 		["--import", pathToFileURL(SIGINT_READY).href, BIN, ...args],
 		{
 			cwd: options.cwd ?? REPO,
-			env: { PATH: process.env.PATH ?? "", HOME: home, ...options.env },
+			env: {
+				PATH: process.env.PATH ?? "",
+				HOME: home,
+				PI_OFFLINE: "1",
+				...options.env,
+			},
 			stdio: ["pipe", "pipe", "pipe"],
 		},
 	);
