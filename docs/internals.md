@@ -117,8 +117,17 @@ folder (one group per entry, so a roster row names only the entry that registere
 provider), then each `--extension` file. An extension group lists only the providers it registered itself, each row
 carrying that group's paths as `extraExtensionPaths`; each group load is bounded at 30 s
 (`READINESS_ROW_TIMEOUT_MS`), and a failed or hung group is a `Problems:` line, never a failed
-command. Availability is `getAvailable(provider)` per provider: the SDK's static catalogs and the
-provider's own check, with `allowModelNetwork: false`, so no request lists models.
+command. Availability is `getAvailable(provider)` per provider: the SDK's static catalogs, `models.json`,
+the cached remote catalog (`models-store.json`), and the provider's own check. `auth providers`
+always uses `allowModelNetwork: false`. For `models`, the base group enables
+`allowModelNetwork: true` bounded by `MODEL_CATALOG_REFRESH_TIMEOUT_MS` (5 s) so configured
+built-in providers refresh their catalog from `pi.dev` into `<agentDir>/models-store.json` (4 h
+TTL with ETag revalidation, respecting `PI_OFFLINE`; `--refresh` forces revalidation now;
+extension groups stay offline). In `resolveSeatRuntime`, a known model resolves with no network
+call; only a cache miss on a known provider runs a bounded forced `runtime.refresh` for that
+provider (still respecting `PI_OFFLINE`) and re-checks `getModel`, so newly published models on
+existing providers work without reinstalling the package. Tests set `PI_OFFLINE=1` in Vitest so
+nothing reaches `pi.dev`.
 `extension install | list | remove` drive the SDK's `DefaultPackageManager` (the code behind
 `pi install`) on the agent folder: its working folder is the agent folder and project settings
 are untrusted, and only `scope: "user"`, `origin: "package"` resources are listed, so nothing
@@ -349,7 +358,7 @@ container sharing this hostname), which can post a second card.
 
 ## Pi behaviours this repo depends on
 
-Verified against the bundled 1.10.0 SDK.
+Verified against the bundled 1.11.0 SDK.
 
 - A system-prompt value that exists as a file is READ as that file, both from the CLI flag and
   from the SDK loader's `systemPrompt` option, and the loader appends `APPEND_SYSTEM.md` from
@@ -357,12 +366,21 @@ Verified against the bundled 1.10.0 SDK.
   `src/seat/sdk-session.ts` sets `systemPromptOverride` and `appendSystemPromptOverride`: the
   seat's system prompt is the literal role text from `src/seat/channel-profile.ts` and nothing
   else. Keep both overrides.
-- Built-in path args are normalized before use (Unicode-space fold, `@` strip, on Windows only the
-  MSYS `/c/...`, WSL `/mnt/c/...` and Cygwin `/cygdrive/c/...` to `C:\...` drive rewrite, then `~`
-  expand and `file://` decode), and the session cwd gets the same rewrite. Guards must apply the
-  same normalization in the same order.
-- `read` retries with path variants. A confinement check must confine the whole candidate set for
-  `read`.
+- Built-in path args are normalized before use (on Windows only the MSYS `/c/...`, WSL `/mnt/c/...`
+  and Cygwin `/cygdrive/c/...` to `C:\...` drive rewrite, then `~` expand and `file://` decode),
+  and the session cwd gets the same rewrite. Guards must apply the same normalization in the same
+  order.
+- `read`, `grep`, `find` and `ls` all resolve paths through `readCandidates` + `findExisting`
+  (`lstat`, `dist/core/tools/path-utils.js`): as-written spelling variants (AM/PM narrow space,
+  NFD, curly apostrophe, NFD + curly apostrophe) first, then those of the path with Unicode spaces
+  folded to plain spaces, varying only the given spelling (and decoded `file://` pathname
+  segments), never the worktree or home prefix. The confinement guard models the same ordered
+  lookup across all four tools and follows dangling symlinks via `lstat` + `readlink`.
+- `ModelRuntime` wraps built-in providers (except `radius`) with `withRemoteCatalog` /
+  `withPersonalizedCatalog` (`dist/core/remote-catalog-provider.js`), fetching catalogs from
+  `https://pi.dev/api/models/providers/<id>` compatible with `<= VERSION` for configured providers,
+  caching them in `<agentDir>/models-store.json` (4 h TTL, ETag) and disabling network when
+  `PI_OFFLINE` is set.
 - Tool args are coerced then validated BEFORE `execute`. Declare a permissive envelope and validate
   inside `execute`.
 - A tool signals an error by THROWING, or by returning a result with `isError: true` from

@@ -37,11 +37,15 @@ const SIGINT_READY = path.join(
 	"fixtures",
 	"sigint-ready.mjs",
 );
-const CLI_VERSION = (
-	JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf8")) as {
-		version: string;
-	}
-).version;
+const PACKAGE_MANIFEST = JSON.parse(
+	readFileSync(path.join(REPO, "package.json"), "utf8"),
+) as {
+	version: string;
+	dependencies: Record<string, string>;
+};
+const CLI_VERSION = PACKAGE_MANIFEST.version;
+const SDK_VERSION =
+	PACKAGE_MANIFEST.dependencies["@earendil-works/pi-coding-agent"];
 const EXTENSION_FIXTURES = path.join(
 	REPO,
 	"tests",
@@ -84,7 +88,12 @@ function cli(
 		input: options.input ?? "",
 		encoding: "utf8",
 		// Only what the CLI needs: no inherited API keys, agent folder or config.
-		env: { PATH: process.env.PATH ?? "", HOME: home, ...options.env },
+		env: {
+			PATH: process.env.PATH ?? "",
+			HOME: home,
+			PI_OFFLINE: "1",
+			...options.env,
+		},
 		timeout: 60_000,
 	});
 	return { code: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -256,7 +265,7 @@ describe("agent folder selection", () => {
 			`Agent folder: ${path.join(home, ".pi-review-panel", "agent")} (review-panel's own folder`,
 		);
 		expect(diagnose.stdout).toContain(
-			`review-panel ${CLI_VERSION} (Pi SDK 1.10.0)`,
+			`review-panel ${CLI_VERSION} (Pi SDK ${SDK_VERSION})`,
 		);
 		expect(cli(home, ["auth", "status"]).code).toBe(0);
 		expect(
@@ -1293,6 +1302,7 @@ describe("the pack lifecycle (P-3)", () => {
 				env: {
 					PATH: process.env.PATH ?? "",
 					HOME: home,
+					PI_OFFLINE: "1",
 					PI_REVIEW_PANEL_CONFIG: config,
 				},
 				timeout: 60_000,
@@ -1302,7 +1312,9 @@ describe("the pack lifecycle (P-3)", () => {
 		// the readiness check resolves the roster's model through it.
 		const diagnose = run(["diagnose"]);
 		expect(diagnose.status).toBe(0);
-		expect(diagnose.stdout).toMatch(/^review-panel \S+ \(Pi SDK 1\.10\.0\)$/m);
+		expect(diagnose.stdout).toContain(
+			`review-panel ${CLI_VERSION} (Pi SDK ${SDK_VERSION})`,
+		);
 		expect(diagnose.stdout).toContain("# Review panel readiness");
 		expect(diagnose.stdout).toContain(
 			'authentication anthropic: Authenticate the Pi provider "anthropic"',

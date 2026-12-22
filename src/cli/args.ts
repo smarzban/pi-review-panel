@@ -91,6 +91,7 @@ export type Command =
 			provider?: string;
 			search?: string;
 			all: boolean;
+			refresh: boolean;
 			extensions: string[];
 			json: boolean;
 	  }
@@ -396,6 +397,7 @@ function parseModels(argv: readonly string[]): Command {
 		{
 			search: STRING("search"),
 			all: BOOLEAN("all"),
+			refresh: BOOLEAN("refresh"),
 			extension: LIST("extension"),
 			json: BOOLEAN("json"),
 		},
@@ -417,6 +419,7 @@ function parseModels(argv: readonly string[]): Command {
 		...(provider === undefined ? {} : { provider }),
 		...(typeof search === "string" ? { search } : {}),
 		all: flags.values.get("all") === true,
+		refresh: flags.values.get("refresh") === true,
 		extensions: Array.isArray(extensions) ? extensions : [],
 		json: flags.values.get("json") === true,
 	};
@@ -591,10 +594,12 @@ Logins (stored in the agent folder in use; see diagnose):
   auth providers [--json]      List every provider, how it logs in (account, API key) and whether it is logged in
 
 Models and extensions (for the roster rows in the owner config):
-  models [<provider>] [--search <text>] [--all] [--extension <path>] [--json]
+  models [<provider>] [--search <text>] [--all] [--refresh] [--extension <path>] [--json]
                                List the models the logins give (one provider: all its models; --all: every
                                model), with the exact provider and model ids and a ready-to-copy roster row.
-                               Installed extensions and each --extension file load on their own, as a seat's do
+                               Refreshes configured built-in providers from pi.dev (4 h cache; --refresh
+                               revalidates now; PI_OFFLINE=1 disables). Installed extensions and each
+                               --extension file load on their own, as a seat's do
   extension install <source>   Install a Pi extension package (git:host/owner/repo, npm:name or a local
                                folder) into the agent folder with the Pi SDK's package manager, and print the
                                entry paths for a roster row's extraExtensionPaths. In ~/.pi/agent, Pi loads it too

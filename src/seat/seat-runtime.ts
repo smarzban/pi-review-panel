@@ -9,6 +9,9 @@
  * runtime. Only after that can the model and its auth be resolved.
  */
 
+/** Bounded wait when refreshing a provider's remote model catalog from pi.dev. */
+export const MODEL_CATALOG_REFRESH_TIMEOUT_MS = 5_000;
+
 export type SeatModelRuntime = {
 	getModel: (provider: string, model: string) => unknown;
 	/** The registered provider, used to see whether it has its own check. */
@@ -29,6 +32,14 @@ export type SeatModelRuntime = {
 		providerOrModel: unknown,
 		overrides?: { env: Record<string, string> },
 	) => Promise<unknown>;
+	/** Refreshes provider catalogs (respecting `PI_OFFLINE` when `allowNetwork` is omitted). */
+	refresh?: (options?: {
+		providers?: readonly string[];
+		allowNetwork?: boolean;
+		force?: boolean;
+		signal?: AbortSignal;
+	}) => Promise<unknown>;
+	settleCredentialWrites?: () => Promise<void>;
 };
 
 export type SeatResourceLoader = {
@@ -150,7 +161,29 @@ export async function resolveSeatRuntime(
 ): Promise<SeatRuntime> {
 	const services = await createIsolatedServices(input);
 	const runtime = services.modelRuntime;
-	const model = runtime.getModel(input.provider, input.model);
+	let model = runtime.getModel(input.provider, input.model);
+	if (
+		model === undefined &&
+		runtime.refresh !== undefined &&
+		(runtime.getProvider === undefined ||
+			runtime.getProvider(input.provider) !== undefined)
+	) {
+		try {
+			// Cache miss: ask pi.dev for this provider's latest catalog (respecting
+			// PI_OFFLINE and persisting to <agentDir>/models-store.json), so newly
+			// published models work without reinstalling the package.
+			await runtime.refresh({
+				providers: [input.provider],
+				force: true,
+				signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS),
+			});
+			await runtime.settleCredentialWrites?.();
+		} catch {
+			// A failed or timed-out catalog refresh leaves model undefined for
+			// the normal remediation path.
+		}
+		model = runtime.getModel(input.provider, input.model);
+	}
 	let authenticated = false;
 	let authError: string | undefined;
 	try {

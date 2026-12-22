@@ -150,3 +150,132 @@ describe("embedded SDK seat session", () => {
 		).toBeUndefined();
 	});
 });
+
+describe("seat runtime remote catalog fallback", () => {
+	it("refreshes the provider's remote catalog on a cache miss and resolves the newly published model", async () => {
+		const { resolveSeatRuntime } = await import("../src/seat/seat-runtime.js");
+		let refreshed = false;
+		let settled = false;
+		const refreshCalls: unknown[] = [];
+		const modelRuntime = {
+			getProvider: (provider: string) =>
+				provider === "anthropic" ? {} : undefined,
+			getModel: (provider: string, model: string) =>
+				refreshed && provider === "anthropic" && model === "claude-future-9"
+					? { provider, id: model }
+					: undefined,
+			refresh: async (options?: unknown) => {
+				refreshCalls.push(options);
+				refreshed = true;
+			},
+			settleCredentialWrites: async () => {
+				settled = true;
+			},
+			checkAuth: async () => ({ type: "api_key" }),
+			getAuth: async () => ({ kind: "api-key" }),
+		};
+		const resolved = await resolveSeatRuntime({
+			sdk: {
+				SettingsManager: { inMemory: (value: unknown) => value },
+				createAgentSessionServices: async () => ({
+					modelRuntime,
+					resourceLoader: { getExtensions: () => ({ errors: [] }) },
+					settingsManager: {},
+					diagnostics: [],
+				}),
+			},
+			cwd: "/tmp",
+			agentDir: "/agent",
+			provider: "anthropic",
+			model: "claude-future-9",
+			extensionPaths: [],
+		});
+
+		expect(refreshCalls).toEqual([
+			{
+				providers: ["anthropic"],
+				force: true,
+				signal: expect.any(AbortSignal),
+			},
+		]);
+		expect(settled).toBe(true);
+		expect(resolved.model).toEqual({
+			provider: "anthropic",
+			id: "claude-future-9",
+		});
+		expect(resolved.authenticated).toBe(true);
+	});
+
+	it("skips catalog refresh when the model is already present or the provider does not exist", async () => {
+		const { resolveSeatRuntime } = await import("../src/seat/seat-runtime.js");
+		let refreshCalls = 0;
+		const makeSdk = (hasModel: boolean, hasProvider: boolean) => ({
+			SettingsManager: { inMemory: (value: unknown) => value },
+			createAgentSessionServices: async () => ({
+				modelRuntime: {
+					getProvider: () => (hasProvider ? {} : undefined),
+					getModel: () =>
+						hasModel ? { provider: "anthropic", id: "m" } : undefined,
+					refresh: async () => {
+						refreshCalls += 1;
+					},
+					checkAuth: async () => ({ type: "api_key" }),
+					getAuth: async () => ({ kind: "api-key" }),
+				},
+				resourceLoader: { getExtensions: () => ({ errors: [] }) },
+				settingsManager: {},
+				diagnostics: [],
+			}),
+		});
+
+		await resolveSeatRuntime({
+			sdk: makeSdk(true, true),
+			cwd: "/tmp",
+			agentDir: "/agent",
+			provider: "anthropic",
+			model: "m",
+			extensionPaths: [],
+		});
+		await resolveSeatRuntime({
+			sdk: makeSdk(false, false),
+			cwd: "/tmp",
+			agentDir: "/agent",
+			provider: "unknown-provider",
+			model: "m",
+			extensionPaths: [],
+		});
+
+		expect(refreshCalls).toBe(0);
+	});
+
+	it("still settles with model undefined when the remote catalog refresh throws", async () => {
+		const { resolveSeatRuntime } = await import("../src/seat/seat-runtime.js");
+		const resolved = await resolveSeatRuntime({
+			sdk: {
+				SettingsManager: { inMemory: (value: unknown) => value },
+				createAgentSessionServices: async () => ({
+					modelRuntime: {
+						getProvider: () => ({}),
+						getModel: () => undefined,
+						refresh: async () => {
+							throw new Error("network down");
+						},
+						checkAuth: async () => undefined,
+						getAuth: async () => undefined,
+					},
+					resourceLoader: { getExtensions: () => ({ errors: [] }) },
+					settingsManager: {},
+					diagnostics: [],
+				}),
+			},
+			cwd: "/tmp",
+			agentDir: "/agent",
+			provider: "anthropic",
+			model: "claude-missing",
+			extensionPaths: [],
+		});
+
+		expect(resolved.model).toBeUndefined();
+		expect(resolved.authenticated).toBe(false);
+	});
+});

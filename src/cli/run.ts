@@ -423,6 +423,7 @@ async function execute(
 					: { provider: command.provider }),
 				...(command.search === undefined ? {} : { search: command.search }),
 				all: command.all,
+				refresh: command.refresh,
 				extensions: command.extensions,
 				sdk: deps.setupSdk,
 				signal: io.signal,

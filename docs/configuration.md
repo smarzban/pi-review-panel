@@ -50,9 +50,11 @@ review-panel models                               # the models those logins give
 3. `models` lists every model the logins give, one row each with the `provider` and `model`
    ids to copy, the context window, the output limit and whether it thinks. `models
    <provider>` lists all of one provider's models, logged in or not; `--search <text>` narrows
-   the list; `--all` lists every model. It ends with a ready-to-copy roster row for the first
-   model. The list comes from the bundled SDK's own catalog and `models.json`, and asks no
-   provider for its models.
+   the list; `--all` lists every model; `--refresh` revalidates the cached remote catalog now.
+   It ends with a ready-to-copy roster row for the first model. The list merges the bundled
+   SDK's catalog, `models.json`, and Pi's `pi.dev` catalog for configured built-in providers
+   (cached in `models-store.json`; set `PI_OFFLINE=1` to stay offline), so new models on
+   existing providers appear without reinstalling `review-panel`.
 4. A provider that a Pi extension registers, such as `claude-code`, needs that extension.
    Install it into the agent folder:
 

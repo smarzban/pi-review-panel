@@ -71,6 +71,7 @@ export type SetupSdk = {
 		agentDir: string;
 		cwd: string;
 		extensionPaths: readonly string[];
+		refresh?: boolean;
 	}): Promise<ModelGroup>;
 	listExtensions(input: { agentDir: string }): Promise<InstalledExtension[]>;
 	installExtension(input: {
@@ -621,6 +622,7 @@ export async function listModels(input: {
 	provider?: string;
 	search?: string;
 	all: boolean;
+	refresh?: boolean;
 	extensions: readonly string[];
 	sdk: SetupSdk;
 	timeoutMs?: number;
@@ -673,6 +675,9 @@ export async function listModels(input: {
 					agentDir,
 					cwd: input.cwd,
 					extensionPaths: group.extensionPaths,
+					...(group.label === undefined && input.refresh === true
+						? { refresh: true }
+						: {}),
 				}),
 				timeoutMs,
 				input.signal,

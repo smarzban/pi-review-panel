@@ -55,11 +55,14 @@ describe("SDK seat confinement", () => {
 			const guard = createConfinementGuard({ worktree: value.worktree });
 			for (const [toolName, input] of [
 				["read", { path: path.join(value.outside, "outside.txt") }],
-				["read", { path: `@${path.join(value.outside, "outside.txt")}` }],
 				["grep", { path: "../outside/outside.txt" }],
 				["find", { path: "escape" }],
 				["ls", { path: "escape/outside.txt" }],
-				["git_diff", { path: "normalized\u00a0link/outside.txt" }],
+				["read", { path: "normalized\u00a0link/outside.txt" }],
+				["grep", { path: "normalized\u00a0link/outside.txt" }],
+				["find", { path: "normalized\u00a0link" }],
+				["ls", { path: "normalized\u00a0link" }],
+				["git_diff", { path: "escape/outside.txt" }],
 			] as const) {
 				expect(guard({ toolName, input })).toEqual(refusal());
 			}
@@ -68,14 +71,28 @@ describe("SDK seat confinement", () => {
 		}
 	});
 
-	it("confines the Pi read fallback target, but does not apply those fallbacks to other tools", () => {
+	it("confines Pi 1.11 readCandidates fallbacks across read, grep, find and ls, including file URLs and dangling symlinks", () => {
 		const value = fixture();
 		try {
+			symlinkSync(
+				path.join(value.outside, "missing-target"),
+				path.join(value.worktree, "dangling\u2019"),
+			);
 			const guard = createConfinementGuard({ worktree: value.worktree });
-			for (const candidate of ["screenshot PM.", "café", "escape'", "café's"]) {
-				expect(guard({ toolName: "read", input: { path: candidate } })).toEqual(
-					refusal(),
-				);
+			for (const toolName of ["read", "grep", "find", "ls"] as const) {
+				for (const candidate of [
+					"screenshot PM.",
+					"café",
+					"escape'",
+					"café's",
+					"dangling'",
+					`file://${path.join(value.worktree, "escape'")}`,
+					`file://${path.join(value.worktree, "normalized\u00a0link", "outside.txt")}`,
+				]) {
+					expect(guard({ toolName, input: { path: candidate } })).toEqual(
+						refusal(),
+					);
+				}
 			}
 			// These two spellings are distinct on the supported host volume, so
 			// they prove Pi's AM/PM and curly-quote fallback order is guarded.
@@ -83,8 +100,22 @@ describe("SDK seat confinement", () => {
 				false,
 			);
 			expect(existsSync(path.join(value.worktree, "escape'"))).toBe(false);
+			// git_diff passes the path as written to git, without Pi's spelling fallbacks.
 			expect(
-				guard({ toolName: "grep", input: { path: "escape'" } }),
+				guard({ toolName: "git_diff", input: { path: "escape'" } }),
+			).toBeUndefined();
+		} finally {
+			removeFixture(value);
+		}
+	});
+
+	it("prefers an existing literal Unicode-space path inside the worktree over a folded-space escape, as Pi 1.11 does", () => {
+		const value = fixture();
+		try {
+			writeFileSync(path.join(value.worktree, "normalized\u00a0link"), "ok\n");
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			expect(
+				guard({ toolName: "read", input: { path: "normalized\u00a0link" } }),
 			).toBeUndefined();
 		} finally {
 			removeFixture(value);
@@ -179,7 +210,6 @@ describe("SDK seat confinement on a Windows host", () => {
 		for (const [worktree, value] of [
 			["D:\\a\\repo", "/a/repo/x"],
 			["D:\\a\\repo", "/A/repo/x"],
-			["D:\\a\\repo", "@/a/repo/x"],
 			["D:\\mnt\\a\\repo", "/mnt/a/repo/x"],
 			["D:\\cygdrive\\a\\repo", "/cygdrive/a/repo/x"],
 			["D:\\a", "/a"],
@@ -201,7 +231,6 @@ describe("SDK seat confinement on a Windows host", () => {
 				"/D/a/repo/x",
 				"/mnt/d/a/repo/x",
 				"/cygdrive/d/a/repo/x",
-				"@/d/a/repo/x",
 			]) {
 				expect(guard({ toolName, input: { path: value } })).toBeUndefined();
 			}
