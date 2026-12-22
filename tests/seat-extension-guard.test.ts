@@ -197,6 +197,142 @@ describe("SDK seat confinement", () => {
 		}
 	});
 
+	it("refuses real files and dangling symlinks behind over-long symlinked directories (V2-F1)", () => {
+		const value = fixture();
+		try {
+			// Build a real directory just under PATH_MAX via short relative hops:
+			// `h0` -> deep (~940 chars), `s` -> h0/sub (~1020+ chars when fully
+			// expanded with realpath). On macOS (PATH_MAX = 1024), `s/evil` is
+			// readable by the kernel while expanding `s` hits ENAMETOOLONG on lstat.
+			const seg = "d".repeat(120);
+			const targetLen = 920;
+			const levels = Math.max(
+				1,
+				Math.floor((targetLen - value.worktree.length) / (seg.length + 1)),
+			);
+			const relDeep = path.join(...Array(levels).fill(seg));
+			const deep1 = path.join(value.worktree, relDeep);
+			mkdirSync(deep1, { recursive: true });
+			const h0 = path.join(value.worktree, "h0");
+			symlinkSync(relDeep, h0);
+			const padLen = Math.max(
+				10,
+				1026 - path.join(value.worktree, relDeep).length,
+			);
+			const pad = "e".repeat(Math.min(padLen, 200));
+			const leafDir = path.join(h0, pad);
+			mkdirSync(leafDir);
+			symlinkSync(
+				path.join(value.outside, "outside.txt"),
+				path.join(leafDir, "evil"),
+			);
+			symlinkSync(
+				path.join(value.outside, "missing.txt"),
+				path.join(leafDir, "dangling-evil"),
+			);
+			symlinkSync(path.join("h0", pad), path.join(value.worktree, "s"));
+
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			for (const toolName of ["read", "grep", "find", "ls"] as const) {
+				expect(guard({ toolName, input: { path: "s/evil" } })).toEqual(
+					refusal(),
+				);
+				expect(guard({ toolName, input: { path: "s/dangling-evil" } })).toEqual(
+					refusal(),
+				);
+			}
+		} finally {
+			removeFixture(value);
+		}
+	});
+
+	it("refuses PATH_MAX ENAMETOOLONG on short segments and invalid-UTF-8 symlink targets (V2-F1, V2-R1)", () => {
+		const worktree = "/worktree";
+		const outside = "/outside/secret.txt";
+		const hostFor = (
+			mode: "enametoolong" | "utf8-existing" | "utf8-dangling",
+		): GuardHost => ({
+			platform: "linux",
+			path: path.posix as unknown as typeof path.win32,
+			homedir: () => "/home/seat",
+			existsSync: (value) => {
+				if (value === worktree) return true;
+				if (mode === "utf8-existing" && value === `${worktree}/bad/secret`) {
+					return true;
+				}
+				return false;
+			},
+			lstatSync: (value) => {
+				if (value === worktree) return { isSymbolicLink: () => false };
+				if (mode === "enametoolong" && value === `${worktree}/s`) {
+					return { isSymbolicLink: () => true };
+				}
+				if (
+					mode === "enametoolong" &&
+					value.startsWith(`${worktree}/deep`) &&
+					!value.endsWith("/evil")
+				) {
+					return { isSymbolicLink: () => false };
+				}
+				if (mode === "enametoolong" && value.endsWith("/evil")) {
+					const err = new Error("ENAMETOOLONG") as NodeJS.ErrnoException;
+					err.code = "ENAMETOOLONG";
+					throw err;
+				}
+				if (
+					(mode === "utf8-existing" || mode === "utf8-dangling") &&
+					value === `${worktree}/bad`
+				) {
+					return { isSymbolicLink: () => true };
+				}
+				const err = new Error(`ENOENT: ${value}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			},
+			readlinkSync: (value) => {
+				if (mode === "enametoolong" && value === `${worktree}/s`) {
+					return `${worktree}/${"deep/".repeat(5)}leaf`;
+				}
+				if (
+					(mode === "utf8-existing" || mode === "utf8-dangling") &&
+					value === `${worktree}/bad`
+				) {
+					// Relative target with U+FFFD (as Node decodes invalid UTF-8 bytes):
+					// without realpathSync / U+FFFD rejection, ENOENT lands inside worktree.
+					return "sub-\ufffd-dir";
+				}
+				const err = new Error(`EINVAL: ${value}`) as NodeJS.ErrnoException;
+				err.code = "EINVAL";
+				throw err;
+			},
+			realpathSync: (value) => {
+				if (mode === "utf8-existing" && value === `${worktree}/bad/secret`) {
+					return outside;
+				}
+				return value;
+			},
+		});
+
+		expect(
+			createConfinementGuard({ worktree, host: hostFor("enametoolong") })({
+				toolName: "read",
+				input: { path: "s/evil" },
+			}),
+		).toEqual(refusal());
+		expect(
+			createConfinementGuard({ worktree, host: hostFor("utf8-existing") })({
+				toolName: "read",
+				input: { path: "bad/secret" },
+			}),
+		).toEqual(refusal());
+		expect(
+			createConfinementGuard({ worktree, host: hostFor("utf8-dangling") })({
+				toolName: "read",
+				input: { path: "bad/missing" },
+			}),
+		).toEqual(refusal());
+	});
+
 	it("allows in-worktree ENOTDIR and ENAMETOOLONG inputs such as git_diff refs and long grep patterns (G-2)", () => {
 		const value = fixture();
 		try {

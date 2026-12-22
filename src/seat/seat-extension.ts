@@ -251,15 +251,17 @@ function isAbsenceError(error: unknown): boolean {
 	);
 }
 
-function isWalkableLstatError(error: unknown): boolean {
+function isWalkableLstatError(error: unknown, segment: string): boolean {
 	if (typeof error !== "object" || error === null || !("code" in error)) {
 		return false;
 	}
-	return (
-		error.code === "ENOENT" ||
-		error.code === "ENOTDIR" ||
-		error.code === "ENAMETOOLONG"
-	);
+	if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+		return true;
+	}
+	// Only treat ENAMETOOLONG as a non-path/missing entry (such as a long
+	// slash-free grep pattern) when the single segment exceeds NAME_MAX (255
+	// bytes). A PATH_MAX overflow on a short segment fails closed.
+	return error.code === "ENAMETOOLONG" && utf8ByteLength(segment) > 255;
 }
 
 function entryPresent(absolutePath: string, host: GuardHost): boolean {
@@ -321,6 +323,11 @@ function splitPathSegments(
 
 function canonicalPath(value: string, host: GuardHost): string {
 	const resolved = host.path.resolve(value);
+	// Delegate existing paths straight to the OS kernel so deep symlinks
+	// (PATH_MAX) and non-UTF-8 link targets never diverge from kernel lookup.
+	if (host.existsSync(resolved)) {
+		return host.realpathSync(resolved);
+	}
 	if (host.lstatSync === undefined || host.readlinkSync === undefined) {
 		let ancestor = resolved;
 		while (!host.existsSync(ancestor)) {
@@ -367,7 +374,7 @@ function canonicalPath(value: string, host: GuardHost): string {
 		try {
 			stat = host.lstatSync(next);
 		} catch (error) {
-			if (!isWalkableLstatError(error)) {
+			if (!isWalkableLstatError(error, segment)) {
 				throw error;
 			}
 			seenMissing = true;
@@ -380,6 +387,9 @@ function canonicalPath(value: string, host: GuardHost): string {
 				throw new Error("too many symlink hops");
 			}
 			const target = host.readlinkSync(next);
+			if (target.includes("\uFFFD")) {
+				throw new Error("unrepresentable symlink target");
+			}
 			const parsedTarget = splitPathSegments(target, host);
 			if (parsedTarget.root !== "") {
 				current =
