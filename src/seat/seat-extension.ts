@@ -251,6 +251,17 @@ function isAbsenceError(error: unknown): boolean {
 	);
 }
 
+function isWalkableLstatError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("code" in error)) {
+		return false;
+	}
+	return (
+		error.code === "ENOENT" ||
+		error.code === "ENOTDIR" ||
+		error.code === "ENAMETOOLONG"
+	);
+}
+
 function entryPresent(absolutePath: string, host: GuardHost): boolean {
 	if (host.lstatSync === undefined) {
 		return host.existsSync(absolutePath);
@@ -308,16 +319,19 @@ function canonicalPath(value: string, host: GuardHost, depth = 0): string {
 			try {
 				stat = host.lstatSync(ancestor);
 			} catch (error) {
-				if (!isAbsenceError(error)) {
+				if (!isWalkableLstatError(error)) {
 					throw error;
 				}
 			}
 			if (stat?.isSymbolicLink?.() === true) {
 				const target = host.readlinkSync(ancestor);
-				const resolvedTarget = host.path.resolve(
-					host.path.dirname(ancestor),
-					target,
-				);
+				// Canonicalize the symlink's parent directory before resolving a
+				// relative target, so a leading `..` resolves against the real
+				// directory rather than cancelling a symlinked parent segment.
+				const parent = host.path.dirname(ancestor);
+				const canonicalParent =
+					parent === ancestor ? parent : canonicalPath(parent, host, depth + 1);
+				const resolvedTarget = host.path.resolve(canonicalParent, target);
 				const remainder = host.path.relative(ancestor, resolved);
 				return canonicalPath(
 					remainder === ""

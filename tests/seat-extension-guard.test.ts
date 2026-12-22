@@ -30,8 +30,8 @@ function fixture(): Fixture {
 		path.join(worktree, "nested"),
 		path.join(worktree, "inside-link"),
 	);
-	// Pi normalizes Unicode spaces, then read retries these spelling variants
-	// when the primary resolved path is absent.
+	// Pi 1.11's readCandidates tries as-written spelling variants first, then
+	// Unicode-space-folded variants, across read, grep, find and ls.
 	symlinkSync(outside, path.join(worktree, "normalized link"));
 	symlinkSync(outside, path.join(worktree, "screenshot\u202fPM."));
 	symlinkSync(outside, path.join(worktree, "cafe\u0301"));
@@ -122,6 +122,101 @@ describe("SDK seat confinement", () => {
 		}
 	});
 
+	it("confines relative dangling symlinks reached through a directory symlink (G-1)", () => {
+		const value = fixture();
+		try {
+			const sub = path.join(value.outside, "sub");
+			mkdirSync(sub);
+			// worktree/escape-sub -> outside/sub; outside/sub/dangling -> ../missing
+			// Lexical resolution against un-canonicalized dirname(ancestor) would turn
+			// worktree/escape-sub/../missing into worktree/missing (bypass).
+			symlinkSync(sub, path.join(value.worktree, "escape-sub"));
+			symlinkSync("../missing", path.join(sub, "dangling"));
+			symlinkSync("../missing", path.join(sub, "dangling\u2019"));
+			// Inside alias to nested dir whose dangling link escapes with ../../outside
+			symlinkSync(
+				"../../outside/missing",
+				path.join(value.worktree, "nested", "dangling-out"),
+			);
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			for (const toolName of ["read", "grep", "find", "ls"] as const) {
+				expect(
+					guard({ toolName, input: { path: "escape-sub/dangling" } }),
+				).toEqual(refusal());
+				expect(
+					guard({ toolName, input: { path: "escape-sub/dangling'" } }),
+				).toEqual(refusal());
+				expect(
+					guard({ toolName, input: { path: "inside-link/dangling-out" } }),
+				).toEqual(refusal());
+			}
+			// A relative dangling symlink that stays inside the worktree is allowed.
+			symlinkSync(
+				"../nested/still-missing",
+				path.join(value.worktree, "nested", "dangling-in"),
+			);
+			expect(
+				guard({ toolName: "read", input: { path: "inside-link/dangling-in" } }),
+			).toBeUndefined();
+		} finally {
+			removeFixture(value);
+		}
+	});
+
+	it("allows in-worktree ENOTDIR and ENAMETOOLONG inputs such as git_diff refs and long grep patterns (G-2)", () => {
+		const value = fixture();
+		try {
+			writeFileSync(path.join(value.worktree, "release"), "note\n");
+			symlinkSync(
+				path.join(value.outside, "outside.txt"),
+				path.join(value.worktree, "escape-file"),
+			);
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			expect(
+				guard({ toolName: "git_diff", input: { base: "release/v1" } }),
+			).toBeUndefined();
+			expect(
+				guard({ toolName: "grep", input: { pattern: "a".repeat(300) } }),
+			).toBeUndefined();
+			expect(
+				guard({ toolName: "grep", input: { pattern: "release/foo" } }),
+			).toBeUndefined();
+			expect(
+				guard({ toolName: "read", input: { path: "release/child" } }),
+			).toBeUndefined();
+			// An ENOTDIR path through a symlink to an outside file is still refused.
+			expect(
+				guard({ toolName: "read", input: { path: "escape-file/child" } }),
+			).toEqual(refusal());
+		} finally {
+			removeFixture(value);
+		}
+	});
+
+	it("does not strip a leading @ prefix, matching Pi 1.11 (G-7)", () => {
+		const value = fixture();
+		try {
+			// @escape-at points outside while escape-at is a plain file inside:
+			// stripping `@` would misread @escape-at as the safe file and allow it.
+			symlinkSync(value.outside, path.join(value.worktree, "@escape-at"));
+			writeFileSync(path.join(value.worktree, "escape-at"), "inside\n");
+			mkdirSync(path.join(value.worktree, "@scope"), { recursive: true });
+			writeFileSync(
+				path.join(value.worktree, "@scope", "index.ts"),
+				"export {};\n",
+			);
+			const guard = createConfinementGuard({ worktree: value.worktree });
+			expect(
+				guard({ toolName: "read", input: { path: "@escape-at/outside.txt" } }),
+			).toEqual(refusal());
+			expect(
+				guard({ toolName: "read", input: { path: "@scope/index.ts" } }),
+			).toBeUndefined();
+		} finally {
+			removeFixture(value);
+		}
+	});
+
 	it("allows existing and future paths contained by the real worktree", () => {
 		const value = fixture();
 		try {
@@ -171,6 +266,19 @@ function windowsHost(platform: NodeJS.Platform = "win32"): GuardHost {
 		path: path.win32,
 		homedir: () => "C:\\Users\\seat",
 		existsSync: exists,
+		lstatSync: (value) => {
+			if (exists(value) === false) {
+				const err = new Error(`ENOENT: ${value}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			}
+			return { isSymbolicLink: () => false };
+		},
+		readlinkSync: (value) => {
+			const err = new Error(`EINVAL: ${value}`) as NodeJS.ErrnoException;
+			err.code = "EINVAL";
+			throw err;
+		},
 		realpathSync: (value) => {
 			if (exists(value) === false) {
 				throw new Error(`ENOENT: ${value}`);

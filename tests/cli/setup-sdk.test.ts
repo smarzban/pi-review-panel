@@ -330,12 +330,13 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 		);
 	}
 
-	it("auth providers never hits the network; PI_OFFLINE=1 keeps models and seat resolution offline too", async () => {
+	it("auth providers and extension groups never hit the network; PI_OFFLINE=1 keeps plain models, refresh, and seat resolution offline", async () => {
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(
 			path.join(agentDir, "auth.json"),
 			JSON.stringify({ anthropic: { type: "api_key", key: "not-a-key" } }),
 		);
+		const entry = path.join(localPackage, "extensions", "index.ts");
 		const requests: string[] = [];
 		const fetchSentinel = vi.fn(async (input: unknown) => {
 			requests.push(String(input instanceof Request ? input.url : input));
@@ -346,16 +347,38 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 		try {
 			delete process.env.PI_OFFLINE;
 			await realSetupSdk.providers(agentDir);
+			// Extension groups stay offline even when PI_OFFLINE is unset (G-3).
+			const extPlain = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [entry],
+			});
+			expect(extPlain.registeredProviders).toContain("review-panel-fixture");
+			const extForced = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [entry],
+				refresh: true,
+			});
+			expect(extForced.registeredProviders).toContain("review-panel-fixture");
 			expect(requests).toEqual([]);
 
+			// Under PI_OFFLINE=1, plain models (G-4), models --refresh, and seat
+			// cache-miss resolution all make zero network requests.
 			process.env.PI_OFFLINE = "1";
-			const listed = await realSetupSdk.models({
+			const plainListed = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+			});
+			expect(plainListed.models.length).toBeGreaterThan(0);
+			const forcedListed = await realSetupSdk.models({
 				agentDir,
 				cwd: hostileCwd,
 				extensionPaths: [],
 				refresh: true,
 			});
-			expect(listed.models.length).toBeGreaterThan(0);
+			expect(forcedListed.models.length).toBeGreaterThan(0);
 
 			const sdk = (await import(
 				"@earendil-works/pi-coding-agent"
@@ -387,6 +410,10 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 			JSON.stringify({ anthropic: { type: "api_key", key: "not-a-key" } }),
 		);
 		const requests: Array<{ url: string; ifNoneMatch: string | null }> = [];
+		const anthropicRequests = () =>
+			requests.filter((entry) =>
+				entry.url.includes("/api/models/providers/anthropic"),
+			);
 		const fetchStub = vi.fn(async (input: unknown, init?: RequestInit) => {
 			const url = String(input instanceof Request ? input.url : input);
 			const headers = new Headers(init?.headers);
@@ -414,7 +441,7 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
 				),
 			).toMatchObject({ available: true });
-			expect(requests).toEqual([
+			expect(anthropicRequests()).toEqual([
 				{
 					url: expect.stringContaining("/api/models/providers/anthropic"),
 					ifNoneMatch: null,
@@ -434,7 +461,7 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
 				),
 			).toBe(true);
-			expect(requests).toHaveLength(1);
+			expect(anthropicRequests()).toHaveLength(1);
 
 			// refresh: true bypasses the freshness window and sends the stored ETag.
 			const forced = await realSetupSdk.models({
@@ -449,8 +476,8 @@ describe("remote model catalog refresh and PI_OFFLINE", () => {
 						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
 				),
 			).toBe(true);
-			expect(requests).toHaveLength(2);
-			expect(requests[1]).toEqual({
+			expect(anthropicRequests()).toHaveLength(2);
+			expect(anthropicRequests()[1]).toEqual({
 				url: expect.stringContaining("/api/models/providers/anthropic"),
 				ifNoneMatch: '"v1"',
 			});
