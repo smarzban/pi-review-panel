@@ -349,6 +349,33 @@ describe("models", () => {
 		expect(modelCalls).toEqual([[], ["/work/ext/provider.ts"]]);
 	});
 
+	it("--refresh passes refresh: true to the base model catalog load only", async () => {
+		const seen: Array<{
+			extensionPaths: readonly string[];
+			refresh?: boolean;
+		}> = [];
+		const { sdk } = fakeSdk({
+			listExtensions: async () => [],
+			models: async (input) => {
+				seen.push({
+					extensionPaths: [...input.extensionPaths],
+					...(input.refresh === undefined ? {} : { refresh: input.refresh }),
+				});
+				return input.extensionPaths.length === 0
+					? BASE
+					: { registeredProviders: [], extensionFailures: [], models: [] };
+			},
+		});
+		const h = harness({ sdk, cwd: "/work" });
+		expect(
+			await h.run(["models", "--refresh", "--extension", "ext/provider.ts"]),
+		).toBe(EXIT_OK);
+		expect(seen).toEqual([
+			{ extensionPaths: [], refresh: true },
+			{ extensionPaths: ["/work/ext/provider.ts"] },
+		]);
+	});
+
 	it("names an extension that failed to load, and a load that did not finish, and still lists the rest", async () => {
 		const { sdk } = fakeSdk({
 			listExtensions: async () => [

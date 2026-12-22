@@ -17,6 +17,10 @@ export default defineConfig({
 		globalSetup: ["tests/cli/build-dist.ts"],
 		// The built-bin tests spawn node with the Pi SDK, which can take seconds.
 		testTimeout: 60_000,
-		env: { PATH: `${FAKE_GH}${path.delimiter}${process.env.PATH ?? ""}` },
+		env: {
+			PATH: `${FAKE_GH}${path.delimiter}${process.env.PATH ?? ""}`,
+			// Never reach pi.dev for remote model catalogs during tests.
+			PI_OFFLINE: "1",
+		},
 	},
 });

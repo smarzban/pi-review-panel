@@ -2,7 +2,7 @@
 
 `review-panel` runs the [pi-review-panel](../README.md) multi-model review panel from a
 terminal or from any coding agent. It bundles the Pi SDK (`@earendil-works/pi-coding-agent`
-1.10.0) to run the seats in-process, reads the owner config, and writes run records under
+1.11.0) to run the seats in-process, reads the owner config, and writes run records under
 `<repo>/.review-panel/runs/`.
 
 The panel never judges. The command prints a report. No exit code says
@@ -156,6 +156,7 @@ review-panel auth logout anthropic                # remove the stored credential
 
 ```sh
 review-panel models                         # the models your logins give
+review-panel models --refresh               # revalidate the pi.dev model catalog now
 review-panel models anthropic               # all of one provider's models, logged in or not
 review-panel models --search opus --all     # every model whose ids or name hold every word
 review-panel models --extension /abs/ext.ts # also the models one extension file registers
@@ -169,13 +170,19 @@ review-panel extension remove git:github.com/earendil-works/pi-claude-code
   takes images and, for a model an extension registers, the extension. Without a provider it
   lists only models whose provider is logged in; with one, all that provider's models, and a
   line when it is not logged in. `--all` lists every model; `--search <text>` keeps rows
-  whose provider, id or name hold every word of the text. It ends with a ready-to-copy roster
-  row for the first row, with `extraExtensionPaths` when the model comes from an extension.
-  `--json` prints the rows, the roster row and any problem.
-- `models` reads the bundled SDK's own catalog and the agent folder's `models.json`. It asks
-  no provider for its model list. Whether a provider is logged in comes from its stored
-  credential or environment variable; a provider that defines its own check (such as
-  `claude-code`, which asks the Claude Code CLI) runs that check, as `diagnose` does.
+  whose provider, id or name hold every word of the text; `--refresh` revalidates the cached
+  remote catalog immediately instead of waiting for its 4-hour cache window. It ends with a
+  ready-to-copy roster row for the first row, with `extraExtensionPaths` when the model comes
+  from an extension. `--json` prints the rows, the roster row and any problem.
+- `models` merges the bundled SDK's catalog, the agent folder's `models.json`, and Pi's remote
+  model catalog from `pi.dev` for configured built-in providers (cached in
+  `<agent folder>/models-store.json` for 4 hours with ETag revalidation; set `PI_OFFLINE=1` to
+  disable network refreshes). When a roster row names a newly published model on a configured
+  built-in provider that is not yet in the local catalog, `diagnose` and runs refresh that
+  provider's catalog automatically, so new models on existing providers work without
+  reinstalling `review-panel`. Whether a provider is logged in comes from its stored credential
+  or environment variable; a provider that defines its own check (such as `claude-code`, which
+  asks the Claude Code CLI) runs that check, as `diagnose` does.
 - `models` loads every installed package, because only loading it shows which providers it
   registers (any id, a built-in's included), as Pi does on every start. Each extension entry,
   and each `--extension` file (resolved from the working folder), loads on its own, exactly as

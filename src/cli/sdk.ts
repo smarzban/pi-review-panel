@@ -10,6 +10,7 @@ import type * as PiSdk from "@earendil-works/pi-coding-agent";
 import {
 	createIsolatedServices,
 	extensionFailures,
+	MODEL_CATALOG_REFRESH_TIMEOUT_MS,
 	resolveSeatRuntime,
 	type SeatServicesSdk,
 } from "../seat/seat-runtime.js";
@@ -114,11 +115,16 @@ export const realAuthSdk: AuthSdk = {
 function createModelRuntime(
 	sdk: typeof PiSdk,
 	agentDir: string,
+	options: { allowModelNetwork?: boolean } = {},
 ): Promise<PiSdk.ModelRuntime> {
+	const allowModelNetwork = options.allowModelNetwork ?? false;
 	return sdk.ModelRuntime.create({
 		authPath: path.join(agentDir, "auth.json"),
 		modelsPath: path.join(agentDir, "models.json"),
-		allowModelNetwork: false,
+		allowModelNetwork,
+		...(allowModelNetwork
+			? { modelRefreshTimeoutMs: MODEL_CATALOG_REFRESH_TIMEOUT_MS }
+			: {}),
 		signal: AbortSignal.timeout(15_000),
 	});
 }
@@ -335,13 +341,30 @@ export const realSetupSdk: SetupSdk = {
 	},
 	async models(input) {
 		const sdk = await loadSdk();
+		const isBase = input.extensionPaths.length === 0;
+		const forceRefresh = isBase && input.refresh === true;
+		const modelRuntime = await createModelRuntime(sdk, input.agentDir, {
+			// Refresh configured built-in providers from pi.dev (4 h cache + ETag,
+			// respecting PI_OFFLINE) on the base group; extension groups only list
+			// their own registered providers.
+			allowModelNetwork: isBase && !forceRefresh,
+		});
+		if (forceRefresh) {
+			try {
+				await modelRuntime.refresh({
+					force: true,
+					signal: AbortSignal.timeout(MODEL_CATALOG_REFRESH_TIMEOUT_MS),
+				});
+			} catch {
+				// Fall back to the cached/bundled catalog if pi.dev is unreachable.
+			}
+		}
 		const services = await createIsolatedServices({
 			sdk: sdk as unknown as SeatServicesSdk,
 			cwd: input.cwd,
 			agentDir: input.agentDir,
 			extensionPaths: input.extensionPaths,
-			// The same offline runtime as auth providers: no catalog refresh.
-			modelRuntime: await createModelRuntime(sdk, input.agentDir),
+			modelRuntime,
 		});
 		const runtime = services.modelRuntime as unknown as PiSdk.ModelRuntime;
 		try {

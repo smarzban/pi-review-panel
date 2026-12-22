@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,6 +102,7 @@ const MAX_DIFF_BYTES = 50 * 1024;
 const MAX_DIFF_LINES = 2_000;
 const CONFINEMENT_REFUSAL = "path outside worktree";
 const GUARDED_TOOLS = new Set(["read", "grep", "find", "ls", "git_diff"]);
+const READ_CANDIDATE_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 /**
@@ -114,6 +115,8 @@ export type GuardHost = {
 	path: typeof path.win32;
 	homedir: () => string;
 	existsSync: (value: string) => boolean;
+	lstatSync?: (value: string) => { isSymbolicLink?: () => boolean };
+	readlinkSync?: (value: string) => string;
 	realpathSync: (value: string) => string;
 };
 
@@ -124,12 +127,14 @@ const NODE_HOST: GuardHost = {
 	path,
 	homedir,
 	existsSync,
-	realpathSync: (value) => realpathSync(value),
+	lstatSync: (value) => lstatSync(value),
+	readlinkSync: (value) => readlinkSync(value),
+	realpathSync: (value) => realpathSync.native(value),
 };
 
 /**
- * Mirrors Pi's normalizeWindowsShellPath (pi-coding-agent 1.10.0,
- * dist/utils/paths.js lines 90-99): a Git Bash / MSYS `/c/...`, WSL
+ * Mirrors Pi's normalizeWindowsShellPath (pi-coding-agent 1.11.0,
+ * dist/utils/paths.js lines 88-96): a Git Bash / MSYS `/c/...`, WSL
  * `/mnt/c/...` or Cygwin `/cygdrive/c/...` drive path becomes `C:\...`.
  * A path not starting with one `/`, or holding any backslash, is left alone.
  */
@@ -150,23 +155,12 @@ function normalizeWindowsShellPath(filePath: string): string {
 }
 
 /**
- * Mirrors Pi's normalizePath (pi-coding-agent 1.10.0, dist/utils/paths.js
- * lines 100-123) in its order: Unicode-space fold and `@` strip (tool paths
- * only), then the Windows shell-path rewrite on win32 only, then `~`
- * expansion, then `file://` decode.
+ * Mirrors Pi's normalizePath (pi-coding-agent 1.11.0, dist/utils/paths.js
+ * lines 98-115) in its order: the Windows shell-path rewrite on win32 only,
+ * then `~` expansion, then `file://` decode.
  */
-function normalizePathLikePi(
-	input: string,
-	toolPath: boolean,
-	host: GuardHost,
-): string {
+function normalizePathLikePi(input: string, host: GuardHost): string {
 	let normalized = input;
-	if (toolPath) {
-		normalized = normalized.replace(UNICODE_SPACES, " ");
-		if (normalized.startsWith("@")) {
-			normalized = normalized.slice(1);
-		}
-	}
 	if (host.platform === "win32") {
 		normalized = normalizeWindowsShellPath(normalized);
 	}
@@ -186,8 +180,8 @@ function normalizePathLikePi(
 }
 
 /**
- * Mirrors Pi's resolveToCwd (dist/core/tools/path-utils.js lines 42-44), which
- * is resolvePath (dist/utils/paths.js lines 124-128): the tool path and the
+ * Mirrors Pi's resolveToCwd (dist/core/tools/path-utils.js lines 20-22), which
+ * is resolvePath (dist/utils/paths.js lines 117-121): the tool path and the
  * session cwd (the worktree) are both normalized before resolution.
  */
 function resolvePathLikePi(
@@ -195,76 +189,229 @@ function resolvePathLikePi(
 	worktree: string,
 	host: GuardHost,
 ): string {
-	const normalized = normalizePathLikePi(input, true, host);
+	const normalized = normalizePathLikePi(input, host);
 	return host.path.isAbsolute(normalized)
 		? host.path.resolve(normalized)
-		: host.path.resolve(normalizePathLikePi(worktree, false, host), normalized);
+		: host.path.resolve(normalizePathLikePi(worktree, host), normalized);
+}
+
+/** Mirrors Pi's `variants` (pi-coding-agent 1.11.0, dist/core/tools/path-utils.js). */
+function spellingVariants(filePath: string): string[] {
+	const decomposed = filePath.normalize("NFD");
+	return [
+		filePath,
+		filePath.replace(/ (AM|PM)\./gi, "\u202f$1."),
+		decomposed,
+		filePath.replace(/'/g, "\u2019"),
+		decomposed.replace(/'/g, "\u2019"),
+	];
+}
+
+/** Mirrors Pi's `forms`: as-written variants first, then Unicode-space-folded variants. */
+function spellingForms(filePath: string): string[] {
+	return [
+		...spellingVariants(filePath),
+		...spellingVariants(filePath.replace(UNICODE_SPACES, " ")),
+	];
+}
+
+/** Mirrors Pi's `urlForms`: varies each decoded pathname segment of a `file://` URL. */
+function fileUrlForms(href: string): string[] {
+	let url: URL;
+	let names: string[][];
+	try {
+		url = new URL(href);
+		names = url.pathname
+			.split("/")
+			.map((name) => spellingForms(decodeURIComponent(name)));
+	} catch {
+		return [];
+	}
+	const changed = new Set<string>();
+	const count = names[0]?.length ?? 0;
+	for (let form = 1; form < count; form++) {
+		if (names.every((name) => name[form] === name[0])) {
+			continue;
+		}
+		const varied = new URL(url);
+		varied.pathname = names
+			.map((name) => encodeURIComponent(name[form] ?? "").replace(/%3A/gi, ":"))
+			.join("/");
+		changed.add(varied.href);
+	}
+	return [...changed];
+}
+
+function isAbsenceError(error: unknown): boolean {
+	return (
+		typeof error === "object" &&
+		error !== null &&
+		"code" in error &&
+		error.code === "ENOENT"
+	);
+}
+
+function isWalkableLstatError(error: unknown, segment: string): boolean {
+	if (typeof error !== "object" || error === null || !("code" in error)) {
+		return false;
+	}
+	if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+		return true;
+	}
+	// Only treat ENAMETOOLONG as a non-path/missing entry (such as a long
+	// slash-free grep pattern) when the single segment exceeds NAME_MAX (255
+	// bytes). A PATH_MAX overflow on a short segment fails closed.
+	return error.code === "ENAMETOOLONG" && utf8ByteLength(segment) > 255;
+}
+
+function entryPresent(absolutePath: string, host: GuardHost): boolean {
+	if (host.lstatSync === undefined) {
+		return host.existsSync(absolutePath);
+	}
+	try {
+		host.lstatSync(absolutePath);
+		return true;
+	} catch (error) {
+		return !isAbsenceError(error);
+	}
 }
 
 /**
- * Pi retries a missing read path with spelling variants applied to the whole
- * resolved path (AM/PM narrow space, NFD, curly quote), selecting the first
- * variant that exists on disk (dist/core/tools/path-utils.js resolveReadPath).
- * The guard must model that same ordered resolution: a whole-path variant that
- * does not exist is never read by pi, so including it would false-positive when
- * the variant rewrites the worktree prefix; the same variant when it DOES exist
- * is a real read pi can perform outside the worktree, so it must be confined.
+ * Mirrors Pi's `readCandidates` + `findExisting` / `resolveReadPath`
+ * (pi-coding-agent 1.11.0, dist/core/tools/path-utils.js), used by `read`,
+ * `grep`, `find` and `ls`. Only the given spelling is varied (including a
+ * `file://` URL's decoded path segments), never the worktree or home prefix,
+ * with as-written variants tried before Unicode-space-folded ones. The first
+ * candidate that names a local entry by `lstat` (or fails for a reason other
+ * than ENOENT) wins, falling back to the path as written.
  */
 function resolveReadPathCandidates(
 	input: string,
 	worktree: string,
 	host: GuardHost,
 ): string[] {
-	const resolved = resolvePathLikePi(input, worktree, host);
-
-	// Pi's resolveReadPath (dist/core/tools/path-utils.js) returns the FIRST
-	// candidate that exists on disk, short-circuiting through: resolved,
-	// AM/PM variant, NFD variant, curly-quote variant, NFD+curly variant,
-	// falling back to resolved when none exist. The guard must confine only
-	// the single path pi will actually read, not every variant that happens
-	// to exist alongside it.
-	if (host.existsSync(resolved)) {
-		return [resolved];
+	const spellings = input.startsWith("file://")
+		? [input, ...fileUrlForms(input)]
+		: spellingForms(input);
+	const candidates: string[] = [];
+	const seen = new Set<string>();
+	for (const spelling of spellings) {
+		const absolutePath = resolvePathLikePi(spelling, worktree, host);
+		if (!seen.has(absolutePath)) {
+			seen.add(absolutePath);
+			candidates.push(absolutePath);
+		}
 	}
+	const found = candidates.find((candidate) => entryPresent(candidate, host));
+	return [found ?? (candidates[0] as string)];
+}
 
-	const amPmVariant = resolved.replace(/ (AM|PM)\./gi, "\u202f$1.");
-	if (amPmVariant !== resolved && host.existsSync(amPmVariant)) {
-		return [amPmVariant];
-	}
+const MAX_SYMLINK_HOPS = 40;
 
-	const nfdVariant = resolved.normalize("NFD");
-	if (nfdVariant !== resolved && host.existsSync(nfdVariant)) {
-		return [nfdVariant];
-	}
-
-	const curlyVariant = resolved.replace(/'/g, "\u2019");
-	if (curlyVariant !== resolved && host.existsSync(curlyVariant)) {
-		return [curlyVariant];
-	}
-
-	const nfdCurlyVariant = nfdVariant.replace(/'/g, "\u2019");
-	if (nfdCurlyVariant !== resolved && host.existsSync(nfdCurlyVariant)) {
-		return [nfdCurlyVariant];
-	}
-
-	return [resolved];
+function splitPathSegments(
+	value: string,
+	host: GuardHost,
+): { root: string; segments: string[] } {
+	const root = host.path.parse(value).root;
+	const rest = value.slice(root.length);
+	const sep = host.path.sep === "\\" ? /[\\/]+/ : /\/+/;
+	return {
+		root,
+		segments: rest.split(sep).filter((part) => part !== ""),
+	};
 }
 
 function canonicalPath(value: string, host: GuardHost): string {
 	const resolved = host.path.resolve(value);
-	let ancestor = resolved;
-
-	while (!host.existsSync(ancestor)) {
-		const parent = host.path.dirname(ancestor);
-		if (parent === ancestor) {
-			break;
+	// Delegate existing paths straight to the OS kernel so deep symlinks
+	// (PATH_MAX) and non-UTF-8 link targets never diverge from kernel lookup.
+	if (host.existsSync(resolved)) {
+		return host.realpathSync(resolved);
+	}
+	if (host.lstatSync === undefined || host.readlinkSync === undefined) {
+		let ancestor = resolved;
+		while (!host.existsSync(ancestor)) {
+			const parent = host.path.dirname(ancestor);
+			if (parent === ancestor) {
+				break;
+			}
+			ancestor = parent;
 		}
-		ancestor = parent;
+		return host.path.resolve(
+			host.realpathSync(ancestor),
+			host.path.relative(ancestor, resolved),
+		);
 	}
 
+	// Walk segment by segment like POSIX namei so intermediate symlinks inside
+	// a symlink target are followed before any trailing `..` is applied.
+	const initial = splitPathSegments(resolved, host);
+	let current = initial.root;
+	let lastExisting = current;
+	const remaining = [...initial.segments];
+	let hops = 0;
+	let seenMissing = false;
+
+	while (remaining.length > 0) {
+		const segment = remaining.shift() as string;
+		if (segment === "" || segment === ".") {
+			continue;
+		}
+		if (segment === "..") {
+			if (seenMissing) {
+				throw new Error("parent traversal through missing path");
+			}
+			current = host.path.dirname(current);
+			lastExisting = current;
+			continue;
+		}
+		const next = host.path.join(current, segment);
+		if (seenMissing) {
+			current = next;
+			continue;
+		}
+		let stat: { isSymbolicLink?: () => boolean } | undefined;
+		try {
+			stat = host.lstatSync(next);
+		} catch (error) {
+			if (!isWalkableLstatError(error, segment)) {
+				throw error;
+			}
+			seenMissing = true;
+			current = next;
+			continue;
+		}
+		if (stat.isSymbolicLink?.() === true) {
+			hops += 1;
+			if (hops > MAX_SYMLINK_HOPS) {
+				throw new Error("too many symlink hops");
+			}
+			const target = host.readlinkSync(next);
+			if (target.includes("\uFFFD")) {
+				throw new Error("unrepresentable symlink target");
+			}
+			const parsedTarget = splitPathSegments(target, host);
+			if (parsedTarget.root !== "") {
+				current =
+					host.path.sep === "\\" &&
+					(parsedTarget.root === "\\" || parsedTarget.root === "/")
+						? host.path.parse(current).root
+						: parsedTarget.root;
+				lastExisting = current;
+			}
+			remaining.unshift(...parsedTarget.segments);
+			continue;
+		}
+		current = next;
+		lastExisting = current;
+	}
+
+	if (!seenMissing) {
+		return host.realpathSync(current);
+	}
 	return host.path.resolve(
-		host.realpathSync(ancestor),
-		host.path.relative(ancestor, resolved),
+		host.realpathSync(lastExisting),
+		host.path.relative(lastExisting, current),
 	);
 }
 
@@ -301,14 +448,13 @@ export function createConfinementGuard({
 		try {
 			// Pi reads relative to the worktree as it normalizes it, so confine to that.
 			const canonicalWorktree = canonicalPath(
-				normalizePathLikePi(worktree, false, host),
+				normalizePathLikePi(worktree, host),
 				host,
 			);
 			for (const candidate of argumentsToInspect) {
-				const pathCandidates =
-					event.toolName === "read"
-						? resolveReadPathCandidates(candidate, worktree, host)
-						: [resolvePathLikePi(candidate, worktree, host)];
+				const pathCandidates = READ_CANDIDATE_TOOLS.has(event.toolName)
+					? resolveReadPathCandidates(candidate, worktree, host)
+					: [resolvePathLikePi(candidate, worktree, host)];
 				for (const pathCandidate of pathCandidates) {
 					if (
 						isContainedBy(

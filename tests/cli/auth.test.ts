@@ -25,7 +25,7 @@ const CODEX: Provider = {
 	name: "ChatGPT",
 	auth: { oauth: {} },
 };
-// Key login only, as Baseten has in Pi SDK 1.10.0 (the built-bin test logs in
+// Key login only, as Baseten has in Pi SDK 1.11.0 (the built-bin test logs in
 // to the real one without --api-key).
 const BASETEN: Provider = {
 	id: "baseten",

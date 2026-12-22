@@ -298,31 +298,253 @@ describe("extension packages through Pi's package manager", () => {
 	});
 });
 
-describe("offline: no request lists models or checks a login (F-8)", () => {
-	it("auth providers and models make no network request", async () => {
+describe("remote model catalog refresh and PI_OFFLINE", () => {
+	const FUTURE_MODEL_ID = "claude-remote-catalog-test-99";
+
+	function catalogResponse(modelId: string, etag: string): Response {
+		return new Response(
+			JSON.stringify({
+				models: [
+					{
+						id: modelId,
+						name: "Claude Remote Test 99",
+						api: "anthropic-messages",
+						provider: "anthropic",
+						baseUrl: "https://api.anthropic.com",
+						reasoning: true,
+						input: ["text", "image"],
+						cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+						contextWindow: 200_000,
+						maxTokens: 64_000,
+					},
+				],
+			}),
+			{
+				status: 200,
+				headers: {
+					"content-type": "application/json",
+					"last-modified": new Date(Date.now() + 86_400_000).toUTCString(),
+					etag,
+				},
+			},
+		);
+	}
+
+	it("auth providers and extension groups never hit the network; PI_OFFLINE=1 keeps plain models, refresh, and seat resolution offline", async () => {
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(
+			path.join(agentDir, "auth.json"),
+			JSON.stringify({ anthropic: { type: "api_key", key: "not-a-key" } }),
+		);
+		const entry = path.join(localPackage, "extensions", "index.ts");
+		const requests: string[] = [];
+		const fetchSentinel = vi.fn(async (input: unknown) => {
+			requests.push(String(input instanceof Request ? input.url : input));
+			throw new Error("unexpected network request");
+		});
+		const savedOffline = process.env.PI_OFFLINE;
+		vi.stubGlobal("fetch", fetchSentinel);
+		try {
+			delete process.env.PI_OFFLINE;
+			await realSetupSdk.providers(agentDir);
+			// Extension groups stay offline even when PI_OFFLINE is unset (G-3).
+			const extPlain = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [entry],
+			});
+			expect(extPlain.registeredProviders).toContain("review-panel-fixture");
+			const extForced = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [entry],
+				refresh: true,
+			});
+			expect(extForced.registeredProviders).toContain("review-panel-fixture");
+			expect(requests).toEqual([]);
+
+			// Under PI_OFFLINE=1, plain models (G-4), models --refresh, and seat
+			// cache-miss resolution all make zero network requests.
+			process.env.PI_OFFLINE = "1";
+			const plainListed = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+			});
+			expect(plainListed.models.length).toBeGreaterThan(0);
+			const forcedListed = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+				refresh: true,
+			});
+			expect(forcedListed.models.length).toBeGreaterThan(0);
+
+			const sdk = (await import(
+				"@earendil-works/pi-coding-agent"
+			)) as unknown as SeatServicesSdk;
+			const seat = await resolveSeatRuntime({
+				sdk,
+				cwd: hostileCwd,
+				agentDir,
+				provider: "anthropic",
+				model: FUTURE_MODEL_ID,
+				extensionPaths: [],
+			});
+			expect(seat.model).toBeUndefined();
+		} finally {
+			if (savedOffline === undefined) {
+				delete process.env.PI_OFFLINE;
+			} else {
+				process.env.PI_OFFLINE = savedOffline;
+			}
+			vi.unstubAllGlobals();
+		}
+		expect(requests).toEqual([]);
+	});
+
+	it("models refreshes from pi.dev, caches in models-store.json, and revalidates on refresh: true", async () => {
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(
+			path.join(agentDir, "auth.json"),
+			JSON.stringify({ anthropic: { type: "api_key", key: "not-a-key" } }),
+		);
+		const requests: Array<{ url: string; ifNoneMatch: string | null }> = [];
+		const anthropicRequests = () =>
+			requests.filter((entry) =>
+				entry.url.includes("/api/models/providers/anthropic"),
+			);
+		const fetchStub = vi.fn(async (input: unknown, init?: RequestInit) => {
+			const url = String(input instanceof Request ? input.url : input);
+			const headers = new Headers(init?.headers);
+			requests.push({ url, ifNoneMatch: headers.get("if-none-match") });
+			if (url.includes("/api/models/providers/anthropic")) {
+				if (headers.get("if-none-match") === '"v1"') {
+					return new Response(null, { status: 304 });
+				}
+				return catalogResponse(FUTURE_MODEL_ID, '"v1"');
+			}
+			return new Response(null, { status: 404 });
+		});
+		const savedOffline = process.env.PI_OFFLINE;
+		delete process.env.PI_OFFLINE;
+		vi.stubGlobal("fetch", fetchStub);
+		try {
+			const first = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+			});
+			expect(
+				first.models.find(
+					(row) =>
+						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
+				),
+			).toMatchObject({ available: true });
+			expect(anthropicRequests()).toEqual([
+				{
+					url: expect.stringContaining("/api/models/providers/anthropic"),
+					ifNoneMatch: null,
+				},
+			]);
+			expect(existsSync(path.join(agentDir, "models-store.json"))).toBe(true);
+
+			// Within the cache window, a second call makes no network request.
+			const second = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+			});
+			expect(
+				second.models.some(
+					(row) =>
+						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
+				),
+			).toBe(true);
+			expect(anthropicRequests()).toHaveLength(1);
+
+			// refresh: true bypasses the freshness window and sends the stored ETag.
+			const forced = await realSetupSdk.models({
+				agentDir,
+				cwd: hostileCwd,
+				extensionPaths: [],
+				refresh: true,
+			});
+			expect(
+				forced.models.some(
+					(row) =>
+						row.provider === "anthropic" && row.model === FUTURE_MODEL_ID,
+				),
+			).toBe(true);
+			expect(anthropicRequests()).toHaveLength(2);
+			expect(anthropicRequests()[1]).toEqual({
+				url: expect.stringContaining("/api/models/providers/anthropic"),
+				ifNoneMatch: '"v1"',
+			});
+		} finally {
+			if (savedOffline === undefined) {
+				delete process.env.PI_OFFLINE;
+			} else {
+				process.env.PI_OFFLINE = savedOffline;
+			}
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("resolveSeatRuntime fetches a missing model from pi.dev once, then resolves it from models-store.json offline", async () => {
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(
 			path.join(agentDir, "auth.json"),
 			JSON.stringify({ anthropic: { type: "api_key", key: "not-a-key" } }),
 		);
 		const requests: string[] = [];
-		const fetchSentinel = vi.fn(async (input: unknown) => {
-			requests.push(String(input instanceof Request ? input.url : input));
-			throw new Error("the setup commands must not reach the network");
+		const fetchStub = vi.fn(async (input: unknown) => {
+			const url = String(input instanceof Request ? input.url : input);
+			requests.push(url);
+			if (url.includes("/api/models/providers/anthropic")) {
+				return catalogResponse(FUTURE_MODEL_ID, '"v1"');
+			}
+			return new Response(null, { status: 404 });
 		});
-		vi.stubGlobal("fetch", fetchSentinel);
+		const savedOffline = process.env.PI_OFFLINE;
+		delete process.env.PI_OFFLINE;
+		vi.stubGlobal("fetch", fetchStub);
 		try {
-			await realSetupSdk.providers(agentDir);
-			const listed = await realSetupSdk.models({
-				agentDir,
+			const sdk = (await import(
+				"@earendil-works/pi-coding-agent"
+			)) as unknown as SeatServicesSdk;
+			const first = await resolveSeatRuntime({
+				sdk,
 				cwd: hostileCwd,
+				agentDir,
+				provider: "anthropic",
+				model: FUTURE_MODEL_ID,
 				extensionPaths: [],
 			});
-			expect(listed.models.length).toBeGreaterThan(0);
+			expect(first.model).toBeDefined();
+			expect(first.authenticated).toBe(true);
+			expect(requests).toHaveLength(1);
+
+			// Now cached in models-store.json: a second resolution makes zero requests.
+			const second = await resolveSeatRuntime({
+				sdk,
+				cwd: hostileCwd,
+				agentDir,
+				provider: "anthropic",
+				model: FUTURE_MODEL_ID,
+				extensionPaths: [],
+			});
+			expect(second.model).toBeDefined();
+			expect(second.authenticated).toBe(true);
+			expect(requests).toHaveLength(1);
 		} finally {
+			if (savedOffline === undefined) {
+				delete process.env.PI_OFFLINE;
+			} else {
+				process.env.PI_OFFLINE = savedOffline;
+			}
 			vi.unstubAllGlobals();
 		}
-		expect(requests).toEqual([]);
 	});
 });
 
