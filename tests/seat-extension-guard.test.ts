@@ -333,6 +333,44 @@ describe("SDK seat confinement", () => {
 		).toEqual(refusal());
 	});
 
+	it.runIf(process.platform === "linux")(
+		"refuses a real invalid-UTF-8 symlink with an in-worktree U+FFFD decoy on Linux (V2-R1, V3-F1)",
+		() => {
+			const value = fixture();
+			try {
+				// Real dir with raw non-UTF-8 byte 0xff containing an escape symlink to
+				// `outside`, paired with an in-worktree decoy matching the U+FFFD name
+				// that Node's JS realpathSync produces when decoding 0xff as UTF-8.
+				const rawName = Buffer.concat([
+					Buffer.from("bad-"),
+					Buffer.from([0xff]),
+				]);
+				const rawDir = Buffer.concat([
+					Buffer.from(`${value.worktree}/`),
+					rawName,
+				]);
+				mkdirSync(rawDir);
+				symlinkSync(
+					value.outside,
+					Buffer.concat([rawDir, Buffer.from("/out")]),
+				);
+				const decoyOut = path.join(value.worktree, "bad-\ufffd", "out");
+				mkdirSync(decoyOut, { recursive: true });
+				writeFileSync(path.join(decoyOut, "outside.txt"), "decoy\n");
+				symlinkSync(rawName, path.join(value.worktree, "link"));
+
+				const guard = createConfinementGuard({ worktree: value.worktree });
+				for (const toolName of ["read", "grep", "find", "ls"] as const) {
+					expect(
+						guard({ toolName, input: { path: "link/out/outside.txt" } }),
+					).toEqual(refusal());
+				}
+			} finally {
+				removeFixture(value);
+			}
+		},
+	);
+
 	it("allows in-worktree ENOTDIR and ENAMETOOLONG inputs such as git_diff refs and long grep patterns (G-2)", () => {
 		const value = fixture();
 		try {

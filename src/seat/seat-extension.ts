@@ -129,7 +129,7 @@ const NODE_HOST: GuardHost = {
 	existsSync,
 	lstatSync: (value) => lstatSync(value),
 	readlinkSync: (value) => readlinkSync(value),
-	realpathSync: (value) => realpathSync(value),
+	realpathSync: (value) => realpathSync.native(value),
 };
 
 /**
